@@ -1,0 +1,22 @@
+ProceduralShapes: licenses and credits
+
+Everything in this mod except Recolor.cfg is in the public domain under the
+Unlicense (see LICENSE). Use, change or share it freely. No credit needed.
+
+Recolor.cfg contains settings adapted from Procedural Parts:
+  Source:   https://github.com/KSP-RO/ProceduralParts
+            GameData/ProceduralParts/ProceduralsUnlimited.cfg
+            GameData/ProceduralParts/ProceduralsUnlimitedMetal.cfg
+  Authors:  the Procedural Parts contributors (KSP-RO), including DRVeyl,
+            Neph and arrowmaster
+  License:  Creative Commons Attribution-ShareAlike 3.0 Unported
+            https://creativecommons.org/licenses/by-sa/3.0/
+            (full text in LICENSE-CC-BY-SA-3.0.txt)
+  Changes:  renamed the texture set and colour preset, pointed them at this
+            mod's own textures, and applied them to this mod's parts.
+Recolor.cfg is shared under that same license. If you reuse it, keep this
+credit and the license.
+
+Thanks to the authors of RP-1, Realism Overhaul, RealFuels, Textures Unlimited
+and Ferram Aerospace Research. ProceduralShapes works with these mods but does
+not include their files, and they do not endorse it.

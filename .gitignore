@@ -1,0 +1,15 @@
+# Build output
+bin/
+obj/
+*.dll
+*.exe
+*.zip
+/ProceduralShapes-*/
+
+# Player settings, written by the game
+PluginData/
+
+# Your own folder paths
+Source/Directory.Build.props
+
+.vs/

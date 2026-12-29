@@ -1,0 +1,115 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using UnityEngine;
+
+namespace ProceduralShapes
+{
+    // Editor preferences and shortcuts. Kept in PluginData, which builds never overwrite.
+    public static class Settings
+    {
+        public static bool Compact, ShowAll, Gimbal, OpenOnRightClick = true;
+        public static float Opacity = 50;                // of the nodes and handles, in percent
+
+        static readonly string[,] Defaults =
+        {
+            { "open", "P" },              // open for the part under the mouse, or close
+            { "tab", "Y" },
+            { "gimbal", "G" },
+            { "showAll", "N" },
+            { "symmetry", "M" },
+            { "linkEnds", "O" },
+            { "switchEnd", "I" },
+            { "previousPoint", "LeftBracket" },
+            { "nextPoint", "RightBracket" },
+            { "selectAll", "Backslash" },
+            { "fewerPoints", "Minus" },
+            { "morePoints", "Equals" },
+            { "copyX", "Comma" },
+            { "copyZ", "Period" },
+            { "copyRadial", "Slash" },
+            { "matchSize", "Semicolon" },
+            { "matchCurvature", "Quote" },
+        };
+
+        static readonly Dictionary<string, KeyCode> keys = new Dictionary<string, KeyCode>();
+        static bool loaded;
+
+        public static string ModFolder => KSPUtil.ApplicationRootPath + "GameData/ProceduralShapes";
+        static string Folder => ModFolder + "/PluginData";
+        static string FilePath => Folder + "/settings.cfg";
+
+        public static KeyCode Key(string action)
+        {
+            KeyCode k;
+            return keys.TryGetValue(action, out k) ? k : KeyCode.None;
+        }
+
+        // For tooltips: " [G]".
+        public static string Hint(string action)
+        {
+            KeyCode k = Key(action);
+            if (k == KeyCode.None) return "";
+            string name = k.ToString();
+            string[,] symbols = { { "LeftBracket", "[" }, { "RightBracket", "]" }, { "Backslash", "\\" }, { "Minus", "-" },
+                                  { "Equals", "=" }, { "Comma", "," }, { "Period", "." }, { "Slash", "/" }, { "Semicolon", ";" }, { "Quote", "'" } };
+            for (int i = 0; i < symbols.GetLength(0); i++)
+                if (symbols[i, 0] == name) name = symbols[i, 1];
+            return " [" + name + "]";
+        }
+
+        public static void Load()
+        {
+            if (loaded) return;
+            loaded = true;
+            for (int i = 0; i < Defaults.GetLength(0); i++) keys[Defaults[i, 0]] = Parse(Defaults[i, 1], KeyCode.None);
+            try
+            {
+                ConfigNode root = File.Exists(FilePath) ? ConfigNode.Load(FilePath) : null;
+                ConfigNode n = root == null ? null : root.GetNode("SETTINGS");
+                if (n == null) { Save(); return; }
+                Compact = n.GetValue("compact") == "True";
+                ShowAll = n.GetValue("showAll") == "True";
+                Gimbal = n.GetValue("gimbal") == "True";
+                OpenOnRightClick = n.GetValue("openOnRightClick") != "False";
+                float opacity;
+                if (float.TryParse(n.GetValue("opacity"), NumberStyles.Float, CultureInfo.InvariantCulture, out opacity)
+                    && opacity >= 0 && opacity <= 100) Opacity = opacity;
+                ConfigNode k = n.GetNode("KEYS");
+                if (k == null) return;
+                for (int i = 0; i < Defaults.GetLength(0); i++)
+                {
+                    string value = k.GetValue(Defaults[i, 0]);
+                    if (value != null) keys[Defaults[i, 0]] = Parse(value, keys[Defaults[i, 0]]);
+                }
+            }
+            catch (Exception e) { Debug.LogException(e); }
+        }
+
+        static KeyCode Parse(string name, KeyCode fallback)
+        {
+            try { return (KeyCode)Enum.Parse(typeof(KeyCode), name.Trim(), true); }
+            catch (ArgumentException) { return fallback; }
+        }
+
+        public static void Save()
+        {
+            try
+            {
+                var root = new ConfigNode();
+                ConfigNode n = root.AddNode("SETTINGS");
+                n.AddValue("compact", Compact.ToString());
+                n.AddValue("showAll", ShowAll.ToString());
+                n.AddValue("gimbal", Gimbal.ToString());
+                n.AddValue("openOnRightClick", OpenOnRightClick.ToString());
+                n.AddValue("opacity", Opacity.ToString(CultureInfo.InvariantCulture));
+                ConfigNode k = n.AddNode("KEYS");
+                for (int i = 0; i < Defaults.GetLength(0); i++) k.AddValue(Defaults[i, 0], Key(Defaults[i, 0]).ToString());
+                Directory.CreateDirectory(Folder);
+                root.Save(FilePath);
+            }
+            catch (Exception e) { Debug.LogException(e); }
+        }
+    }
+}

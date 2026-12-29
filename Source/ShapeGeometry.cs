@@ -1,0 +1,1056 @@
+// Pure shape maths (no Unity/KSP references) so it can be unit tested.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+
+namespace ProceduralShapes
+{
+    public struct V3
+    {
+        public double x, y, z;
+        public V3(double x, double y, double z) { this.x = x; this.y = y; this.z = z; }
+        public static V3 operator +(V3 a, V3 b) => new V3(a.x + b.x, a.y + b.y, a.z + b.z);
+        public static V3 operator -(V3 a, V3 b) => new V3(a.x - b.x, a.y - b.y, a.z - b.z);
+        public static V3 operator *(V3 a, double s) => new V3(a.x * s, a.y * s, a.z * s);
+        public static double Dot(V3 a, V3 b) => a.x * b.x + a.y * b.y + a.z * b.z;
+        public static V3 Cross(V3 a, V3 b) => new V3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+        public double Length => Math.Sqrt(Dot(this, this));
+        public V3 Normalized { get { double l = Length; return l > 1e-12 ? this * (1 / l) : new V3(0, 0, 0); } }
+    }
+
+    public enum HandleMode { Mirrored, Aligned, Free }
+    public enum Symmetry { Off, Radial, Mirror }
+    public enum MirrorPlane { X, Z, Both }     // X: left and right of the X = 0 plane swap
+
+    // Point symmetry as chosen in the editor.
+    public class SymmetrySetting
+    {
+        public Symmetry Mode = Symmetry.Off;
+        public int Order = 2;                    // radial copies of a single selected point
+        public MirrorPlane Plane = MirrorPlane.X;
+        public bool MirrorsX => Mode == Symmetry.Mirror && Plane != MirrorPlane.Z;
+        public bool MirrorsZ => Mode == Symmetry.Mirror && Plane != MirrorPlane.X;
+    }
+
+    // A point an edit applies to, and how the edit is turned (and mirrored) on the way there.
+    public struct Target
+    {
+        public int Id;
+        public double Turn;
+        public bool Flip;
+        public V3 Apply(V3 v)
+        {
+            double z = Flip ? -v.z : v.z, c = Math.Cos(Turn), s = Math.Sin(Turn);
+            return new V3(v.x * c - z * s, v.y, v.x * s + z * c);
+        }
+    }
+    public enum Param { Radius, InLength, InAngle, OutLength, OutAngle, Flare, FlareLength, Slide }
+    public enum Grip { Node, InHandle, OutHandle, Side }
+
+    public class Node
+    {
+        public double[] v = { 0.625, 1, 0, 1, 0, 0, 1.0 / 3, 0 };
+        public HandleMode mode = HandleMode.Mirrored;
+        public double this[Param p] { get => v[(int)p]; set => v[(int)p] = value; }
+    }
+
+    public class Shape
+    {
+        public const int MinNodes = 4, MaxNodes = 16;
+        public int Count { get; private set; }        // points per end, always even
+        // Handle length that turns Count cubic Beziers into a circle.
+        public double Kappa => 4.0 / 3 * Math.Tan(Math.PI / (2 * Count));
+        public double Length = 2;
+        public double[] OffX = new double[2], OffZ = new double[2];   // end centres (0 bottom, 1 top)
+        public Node[,] Nodes;                                         // [end, node], node 0 = +X, towards +Z
+        public bool Hollow;
+        public double[] Wall = { 0.1, 0.1 };                          // wall thickness at each end
+
+        public Shape(double diameter = 1.25, double length = 2, int count = 4)
+        {
+            Length = length;
+            Count = count;
+            Nodes = new Node[2, count];
+            for (int e = 0; e < 2; e++)
+                for (int n = 0; n < count; n++) Nodes[e, n] = new Node { v = new[] { diameter / 2, 1, 0, 1, 0, 0, 1.0 / 3, 0 } };
+        }
+
+        public double Angle(int n) => 2 * Math.PI * (n % Count) / Count;
+        public V3 Dir(int n) => new V3(Math.Cos(Angle(n)), 0, Math.Sin(Angle(n)));
+        public V3 Tangent(int n) => new V3(-Math.Sin(Angle(n)), 0, Math.Cos(Angle(n)));
+
+        public static double Clamp(Param p, double x)
+        {
+            switch (p)
+            {
+                case Param.Radius: case Param.Slide: return Math.Max(-25, Math.Min(25, x));
+                case Param.InLength: case Param.OutLength: return Math.Max(0, Math.Min(2, x));
+                case Param.InAngle: case Param.OutAngle: return Math.Max(-75, Math.Min(75, x));
+                case Param.Flare: return Math.Max(-85, Math.Min(85, x));
+                default: return Math.Max(0, Math.Min(1, x));
+            }
+        }
+
+        // A selected point is identified by end * MaxNodes + node.
+        public static int Id(int end, int node) => end * MaxNodes + node;
+
+        static int Side(double x) => x > 1e-9 ? 1 : x < -1e-9 ? -1 : 0;
+
+        Target Mirrored(int id, bool x, bool z)
+        {
+            var t = new Target { Id = id };
+            if (x && z) t.Turn = Math.PI;
+            else if (x) { t.Flip = true; t.Turn = Math.PI; }
+            else if (z) t.Flip = true;
+            return t;
+        }
+
+        // Every point an edit applies to. Symmetry adds partners only for a single selected point;
+        // several selected points stay exactly those. Linked ends add the same point at the other end.
+        public List<Target> Targets(ICollection<int> selection, int primary, SymmetrySetting sym, bool linkEnds)
+        {
+            var list = new List<Target>();
+            var seen = new HashSet<int>();
+            Action<Target> add = t => { if (seen.Add(t.Id)) list.Add(t); };
+            bool single = IsSingle(selection, linkEnds);
+            int pn = primary % MaxNodes;
+            var order = new List<int>(selection);
+            order.Remove(primary);
+            order.Insert(0, primary);
+            foreach (int id in order)
+            {
+                int e = id / MaxNodes, n = id % MaxNodes;
+                if (sym.Mode == Symmetry.Radial)
+                {
+                    int copies = single ? Math.Max(1, sym.Order) : 1;
+                    if (Count % copies != 0) copies = Count;
+                    for (int j = 0; j < copies; j++)
+                    {
+                        int m = (n + j * (Count / copies)) % Count;
+                        add(new Target { Id = Id(e, m), Turn = Angle(m) - Angle(pn) });
+                    }
+                }
+                else if (sym.Mode == Symmetry.Mirror && single)
+                {
+                    add(new Target { Id = id });
+                    if (sym.MirrorsX) add(Mirrored(Id(e, (Count + Count / 2 - n) % Count), true, false));
+                    if (sym.MirrorsZ) add(Mirrored(Id(e, (Count - n) % Count), false, true));
+                    if (sym.Plane == MirrorPlane.Both) add(Mirrored(Id(e, (n + Count / 2) % Count), true, true));
+                }
+                else if (sym.Mode == Symmetry.Mirror)
+                {
+                    // Points on the other side of a mirror plane from the primary move mirrored.
+                    int sx = Side(Math.Cos(Angle(pn))), sz = Side(Math.Sin(Angle(pn)));
+                    int nx = Side(Math.Cos(Angle(n))), nz = Side(Math.Sin(Angle(n)));
+                    add(Mirrored(id, sym.MirrorsX && nx != 0 && nx != (sx == 0 ? 1 : sx),
+                                     sym.MirrorsZ && nz != 0 && nz != (sz == 0 ? 1 : sz)));
+                }
+                else add(new Target { Id = id });
+            }
+            if (linkEnds)
+                foreach (Target t in list.ToArray())
+                {
+                    Target other = t;
+                    other.Id = Id(1 - t.Id / MaxNodes, t.Id % MaxNodes);
+                    add(other);
+                }
+            return list;
+        }
+
+        // Is the point its own mirror image? Then its two handles have to stay mirrored.
+        bool OnMirror(int n, SymmetrySetting sym) =>
+            sym.MirrorsX && Side(Math.Cos(Angle(n))) == 0 || sym.MirrorsZ && Side(Math.Sin(Angle(n))) == 0;
+
+        static void KeepMirrored(Node node, bool fromIn)
+        {
+            node[fromIn ? Param.OutLength : Param.InLength] = node[fromIn ? Param.InLength : Param.OutLength];
+            node[fromIn ? Param.OutAngle : Param.InAngle] = -node[fromIn ? Param.InAngle : Param.OutAngle];
+        }
+
+        public static bool IsSingle(ICollection<int> selection, bool linkEnds)
+        {
+            var seen = new HashSet<int>();
+            foreach (int id in selection) seen.Add(linkEnds ? id % MaxNodes : id);
+            return seen.Count <= 1;
+        }
+
+        // Sliders and typed numbers: give every target the same value (mirrored where it applies).
+        public void Set(IEnumerable<Target> targets, Param p, double value, SymmetrySetting sym = null)
+        {
+            foreach (Target t in targets)
+            {
+                Node node = Nodes[t.Id / MaxNodes, t.Id % MaxNodes];
+                Param q = p;
+                double v = value;
+                if (t.Flip)
+                {
+                    if (p == Param.InLength) q = Param.OutLength;
+                    else if (p == Param.OutLength) q = Param.InLength;
+                    else if (p == Param.InAngle) { q = Param.OutAngle; v = -v; }
+                    else if (p == Param.OutAngle) { q = Param.InAngle; v = -v; }
+                    else if (p == Param.Slide) v = -v;
+                }
+                SetOne(node, q, Clamp(q, v));
+                if (sym == null || !OnMirror(t.Id % MaxNodes, sym)) continue;
+                if (q == Param.InLength || q == Param.InAngle) KeepMirrored(node, true);
+                if (q == Param.OutLength || q == Param.OutAngle) KeepMirrored(node, false);
+                if (q == Param.Slide) node[Param.Slide] = 0;
+            }
+        }
+
+        // Dragging: move what was grabbed on the primary point by delta, and the matching thing on
+        // every other target, turned or mirrored into its place.
+        public void Move(Grip grip, IEnumerable<Target> targets, V3 delta, SymmetrySetting sym = null)
+        {
+            foreach (Target target in targets)
+            {
+                int e = target.Id / MaxNodes, n = target.Id % MaxNodes;
+                V3 d = target.Apply(delta);
+                bool mirrored = sym != null && OnMirror(n, sym);
+                if (mirrored)
+                {
+                    if (sym.MirrorsX && Side(Math.Cos(Angle(n))) == 0) d.x = 0;
+                    if (sym.MirrorsZ && Side(Math.Sin(Angle(n))) == 0) d.z = 0;
+                }
+                Grip g = !target.Flip ? grip : grip == Grip.InHandle ? Grip.OutHandle : grip == Grip.OutHandle ? Grip.InHandle : grip;
+                V3 u = Dir(n), t = Tangent(n);
+                Node node = Nodes[e, n];
+                if (g == Grip.Node)
+                {
+                    node[Param.Radius] = Clamp(Param.Radius, node[Param.Radius] + V3.Dot(d, u));
+                    node[Param.Slide] = Clamp(Param.Slide, node[Param.Slide] + V3.Dot(d, t));
+                }
+                else if (g == Grip.Side)
+                {
+                    V3 rel = FlareTip(e, n) + d - NodePos(e, n), axis = SideAxis(e, n);
+                    double along = rel.y / axis.y;
+                    if (along < 0.02) continue;
+                    double radial = V3.Dot(rel - axis * along, u);
+                    node[Param.FlareLength] = Clamp(Param.FlareLength, along);
+                    node[Param.Flare] = Clamp(Param.Flare, Math.Atan(radial / (along * Length)) * 180 / Math.PI);
+                }
+                else
+                {
+                    bool outgoing = g == Grip.OutHandle;
+                    double scale = HandleScale(NodePos(e, n), NodePos(e, Neighbour(n, outgoing)), n);
+                    if (scale < 1e-6) continue;
+                    V3 rel = (RingTip(e, n, outgoing) + d - NodePos(e, n)) * (outgoing ? 1 : -1);
+                    double x = V3.Dot(rel, t), y = V3.Dot(rel, u);
+                    Param angle = outgoing ? Param.OutAngle : Param.InAngle, length = outgoing ? Param.OutLength : Param.InLength;
+                    SetOne(node, angle, Clamp(angle, Math.Atan2(-y, x) * 180 / Math.PI));
+                    SetOne(node, length, Clamp(length, Math.Sqrt(x * x + y * y) / scale));
+                    if (mirrored) KeepMirrored(node, !outgoing);
+                }
+            }
+        }
+
+        static void SetOne(Node n, Param p, double value)
+        {
+            n[p] = value;
+            if (n.mode == HandleMode.Free) return;
+            if (p == Param.InAngle) n[Param.OutAngle] = value;
+            if (p == Param.OutAngle) n[Param.InAngle] = value;
+            if (n.mode != HandleMode.Mirrored) return;
+            if (p == Param.InLength) n[Param.OutLength] = value;
+            if (p == Param.OutLength) n[Param.InLength] = value;
+        }
+
+        public void SetMode(IEnumerable<int> ids, HandleMode mode)
+        {
+            foreach (int id in ids)
+            {
+                Node n = Nodes[id / MaxNodes, id % MaxNodes];
+                n.mode = mode;
+                SetOne(n, Param.OutAngle, n[Param.OutAngle]);
+                SetOne(n, Param.OutLength, n[Param.OutLength]);
+            }
+        }
+
+        // Makes the side walls straight lines (plain cylinder / cone). No ids means every point.
+        public void Straighten(ICollection<int> ids = null)
+        {
+            for (int n = 0; n < Count; n++)
+            {
+                if (ids != null && !ids.Contains(Id(0, n)) && !ids.Contains(Id(1, n))) continue;
+                double a = Math.Atan((Nodes[1, n][Param.Radius] - Nodes[0, n][Param.Radius]) / Length) * 180 / Math.PI;
+                Nodes[0, n][Param.Flare] = Clamp(Param.Flare, a);
+                Nodes[1, n][Param.Flare] = Clamp(Param.Flare, -a);
+                Nodes[0, n][Param.FlareLength] = Nodes[1, n][Param.FlareLength] = 1.0 / 3;
+            }
+        }
+
+        public V3 Center(int end) => new V3(OffX[end], (end - 0.5) * Length, OffZ[end]);
+        public V3 NodePos(int end, int n) =>
+            Center(end) + Dir(n) * Nodes[end, n][Param.Radius] + Tangent(n) * Nodes[end, n][Param.Slide];
+
+        // Direction a side handle runs in, before its tilt.
+        V3 SideAxis(int end, int n)
+        {
+            V3 axis = Center(1) - Center(0) + Tangent(n) * (Nodes[1, n][Param.Slide] - Nodes[0, n][Param.Slide]);
+            return axis * (end == 0 ? 1 : -1);
+        }
+
+        public V3 FlareTip(int end, int n)
+        {
+            Node nd = Nodes[end, n];
+            double radial = Length * Math.Tan(nd[Param.Flare] * Math.PI / 180);
+            return NodePos(end, n) + (SideAxis(end, n) + Dir(n) * radial) * nd[Param.FlareLength];
+        }
+
+        int Neighbour(int n, bool outgoing) => (n + (outgoing ? 1 : Count - 1)) % Count;
+
+        // Length of a handle set to 1. Based on the gap to the neighbour, so moving a whole
+        // cross-section does not change its shape.
+        double HandleScale(V3 point, V3 neighbour, int n) =>
+            Kappa / Math.Sin(2 * Math.PI / Count) * Math.Abs(V3.Dot(neighbour - point, Tangent(n)));
+
+        // Cross-section handle offset from its node.
+        V3 RingHandle(int n, bool outgoing, double len, double angle, double scale)
+        {
+            double a = angle * Math.PI / 180;
+            V3 t = Tangent(n) * Math.Cos(a) - Dir(n) * Math.Sin(a);
+            return t * ((outgoing ? 1 : -1) * len * scale);
+        }
+
+        public V3 RingTip(int end, int n, bool outgoing)
+        {
+            Node nd = Nodes[end, n];
+            V3 p = NodePos(end, n);
+            return p + RingHandle(n, outgoing,
+                nd[outgoing ? Param.OutLength : Param.InLength], nd[outgoing ? Param.OutAngle : Param.InAngle],
+                HandleScale(p, NodePos(end, Neighbour(n, outgoing)), n));
+        }
+
+        static V3 Bezier(V3 a, V3 b, V3 c, V3 d, double t)
+        {
+            double u = 1 - t;
+            return a * (u * u * u) + b * (3 * u * u * t) + c * (3 * u * t * t) + d * (t * t * t);
+        }
+
+        // Cross-section at height t (0..1): Count Bezier segments of (segments + 1) points.
+        public V3[] Ring(double t, int segments)
+        {
+            var p = new V3[Count];
+            double w = t * t * (3 - 2 * t);
+            for (int n = 0; n < Count; n++)
+            {
+                p[n] = Bezier(NodePos(0, n), FlareTip(0, n), FlareTip(1, n), NodePos(1, n), t);
+                if (Nodes[0, n][Param.Radius] < 0 || Nodes[1, n][Param.Radius] < 0) continue;
+                // A tilted side may not carry a point across the axis.
+                double h = p[n].y / Length + 0.5;
+                double r = V3.Dot(p[n] - (Center(0) * (1 - h) + Center(1) * h), Dir(n));
+                if (r < 0) p[n] = p[n] - Dir(n) * r;
+            }
+            var ring = new V3[Count * (segments + 1)];
+            for (int q = 0; q < Count; q++)
+            {
+                int m = (q + 1) % Count;
+                Func<int, Param, double> mix = (n, k) => Nodes[0, n][k] * (1 - w) + Nodes[1, n][k] * w;
+                V3 c1 = p[q] + RingHandle(q, true, mix(q, Param.OutLength), mix(q, Param.OutAngle), HandleScale(p[q], p[m], q));
+                V3 c2 = p[m] + RingHandle(m, false, mix(m, Param.InLength), mix(m, Param.InAngle), HandleScale(p[m], p[q], m));
+                for (int s = 0; s <= segments; s++)
+                    ring[q * (segments + 1) + s] = Bezier(p[q], c1, c2, p[m], (double)s / segments);
+            }
+            return ring;
+        }
+
+        // The matching outline of the hole: each point pulled towards the middle by the wall thickness.
+        public V3[] InnerRing(V3[] ring, double t)
+        {
+            var c = new V3(0, 0, 0);
+            foreach (V3 p in ring) c += p * (1.0 / ring.Length);
+            double wall = Wall[0] * (1 - t) + Wall[1] * t;
+            var inner = new V3[ring.Length];
+            for (int i = 0; i < ring.Length; i++)
+            {
+                V3 d = new V3(ring[i].x - c.x, 0, ring[i].z - c.z);
+                double r = d.Length;
+                V3 q = c + d * (r > wall ? (r - wall) / r : 0);
+                inner[i] = new V3(q.x, ring[i].y, q.z);
+            }
+            return inner;
+        }
+
+        // Changes the number of points per end, following the current outline as closely as it can.
+        public void SetNodeCount(int count)
+        {
+            count = Math.Max(MinNodes, Math.Min(MaxNodes, count & ~1));
+            if (count == Count) return;
+            var result = new Shape(0, Length, count);
+            for (int e = 0; e < 2; e++)
+            {
+                // The current outline without the repeated points between segments.
+                V3[] ring = Ring(e, 96);
+                var clean = new List<V3>();
+                for (int i = 0; i < ring.Length; i++) if (i % 97 != 96) clean.Add(ring[i]);
+                V3[] outline = clean.ToArray();
+                var middle = new V3(0, 0, 0);
+                for (int n = 0; n < Count; n++) middle += NodePos(e, n) * (1.0 / Count);
+                for (int n = 0; n < count; n++)
+                {
+                    double pos = (double)n * Count / count;       // position in old node numbers
+                    int a = (int)Math.Floor(pos + 1e-9), b = (a + 1) % Count;
+                    double f = Math.Max(0, pos - a);
+                    Node node = result.Nodes[e, n];
+                    if (f < 1e-6)
+                    {
+                        Array.Copy(Nodes[e, a].v, node.v, node.v.Length);
+                        node.mode = Nodes[e, a].mode;
+                        continue;
+                    }
+                    node[Param.Flare] = Nodes[e, a][Param.Flare] * (1 - f) + Nodes[e, b][Param.Flare] * f;
+                    node[Param.FlareLength] = Nodes[e, a][Param.FlareLength] * (1 - f) + Nodes[e, b][Param.FlareLength] * f;
+
+                    // Where the ray at the new angle meets the old outline.
+                    V3 u = result.Dir(n), t = result.Tangent(n), along = new V3(0, 0, 0);
+                    double radius = 0;
+                    for (int i = 0; i < outline.Length; i++)
+                    {
+                        V3 p = outline[i] - middle, d = outline[(i + 1) % outline.Length] - middle - p;
+                        double denom = u.x * d.z - u.z * d.x;
+                        if (Math.Abs(denom) < 1e-12) continue;
+                        double s = -(u.x * p.z - u.z * p.x) / denom;
+                        if (s < 0 || s > 1) continue;
+                        double hit = V3.Dot(p + d * s, u);
+                        if (hit <= radius) continue;
+                        radius = hit;
+                        // Slope from both sides of each corner of the outline, so symmetry is kept.
+                        int len = outline.Length;
+                        V3 d0 = (outline[(i + 1) % len] - outline[(i + len - 1) % len]).Normalized;
+                        V3 d1 = (outline[(i + 2) % len] - outline[i]).Normalized;
+                        along = d0 * (1 - s) + d1 * s;
+                    }
+                    V3 offset = middle + u * radius - Center(e);
+                    node[Param.Radius] = Clamp(Param.Radius, V3.Dot(offset, u));
+                    node[Param.Slide] = Clamp(Param.Slide, V3.Dot(offset, t));
+                    double angle = Math.Atan2(-V3.Dot(along, u), V3.Dot(along, t)) * 180 / Math.PI;
+                    node[Param.InAngle] = node[Param.OutAngle] = Clamp(Param.OutAngle, angle);
+                }
+            }
+            Nodes = result.Nodes;
+            Count = count;
+        }
+
+        // Round the top end into a point (a tangent-ogive-like nose).
+        // Puts the tip on the given end.
+        public void NoseCone(int tip)
+        {
+            int wide = 1 - tip;
+            // If the other end is already a point, the nose is turned round: both ends cannot be points.
+            bool pointed = true;
+            for (int n = 0; n < Count; n++) if (Nodes[wide, n][Param.Radius] > 0.001) pointed = false;
+            OffX[tip] = OffX[wide]; OffZ[tip] = OffZ[wide];
+            for (int n = 0; n < Count; n++)
+            {
+                if (pointed)
+                {
+                    Array.Copy(Nodes[tip, n].v, Nodes[wide, n].v, Nodes[tip, n].v.Length);
+                    Nodes[wide, n].mode = Nodes[tip, n].mode;
+                }
+                double radius = Math.Max(0, Nodes[wide, n][Param.Radius]);
+                Nodes[tip, n][Param.Radius] = 0;
+                Nodes[tip, n][Param.Slide] = Nodes[wide, n][Param.Slide] = 0;
+                Nodes[wide, n][Param.Flare] = 0;
+                Nodes[wide, n][Param.FlareLength] = Nodes[tip, n][Param.FlareLength] = 0.5;
+                Nodes[tip, n][Param.Flare] = Clamp(Param.Flare, Math.Atan(1.1 * radius / Length) * 180 / Math.PI);
+            }
+        }
+
+        // Copies each selected point onto its mirror image across the X (or Z) plane: same position
+        // and curves, mirrored. Where both of a pair are selected, the primary's side is the source.
+        // Returns how many points were written; a point on the plane has no opposite.
+        public int MirrorToOpposite(ICollection<int> selection, int primary, MirrorPlane plane, bool linkEnds)
+        {
+            bool acrossX = plane == MirrorPlane.X;
+            Func<int, int> side = n => Side(acrossX ? Math.Cos(Angle(n)) : Math.Sin(Angle(n)));
+            var sources = new List<int> { primary };
+            foreach (int id in selection) if (side(id % MaxNodes) == side(primary % MaxNodes)) sources.Add(id);
+            foreach (int id in selection) sources.Add(id);
+
+            var done = new HashSet<int>();
+            int written = 0;
+            foreach (int id in sources)
+            {
+                int n = id % MaxNodes;
+                int m = (acrossX ? Count + Count / 2 - n : Count - n) % Count;
+                if (m == n) continue;
+                for (int e = 0; e < 2; e++)
+                {
+                    if (e != id / MaxNodes && !linkEnds) continue;
+                    if (done.Contains(Id(e, n)) || done.Contains(Id(e, m))) continue;
+                    done.Add(Id(e, n));
+                    done.Add(Id(e, m));
+                    Node from = Nodes[e, n], to = Nodes[e, m];
+                    Array.Copy(from.v, to.v, from.v.Length);
+                    to.mode = from.mode;
+                    to[Param.Slide] = -from[Param.Slide];
+                    to[Param.InLength] = from[Param.OutLength];
+                    to[Param.OutLength] = from[Param.InLength];
+                    to[Param.InAngle] = -from[Param.OutAngle];
+                    to[Param.OutAngle] = -from[Param.InAngle];
+                    written++;
+                }
+            }
+            return written;
+        }
+
+        // Gives every point of the end the primary point's position and curves, turned around the centre.
+        public void CopyToAll(int primary, bool linkEnds)
+        {
+            int source = primary % MaxNodes;
+            for (int e = 0; e < 2; e++)
+            {
+                if (e != primary / MaxNodes && !linkEnds) continue;
+                Node from = Nodes[e, source];
+                for (int n = 0; n < Count; n++)
+                {
+                    if (n == source) continue;
+                    Array.Copy(from.v, Nodes[e, n].v, from.v.Length);
+                    Nodes[e, n].mode = from.mode;
+                }
+            }
+        }
+
+        public Shape Copy()
+        {
+            Shape copy;
+            TryParse(Serialize(), out copy);
+            return copy;
+        }
+
+        // Which point of a neighbouring shape sits where our point n is. map takes the neighbour's
+        // coordinates to ours; flipped means the map also mirrors the cross-section.
+        int Partner(Shape other, Func<V3, V3> map, int n, out bool flipped)
+        {
+            V3 zero = map(new V3(0, 0, 0)), x = map(other.Dir(0)) - zero, z = map(new V3(0, 0, 1)) - zero;
+            flipped = x.x * z.z - x.z * z.x < 0;
+            double turn = (Angle(n) - Math.Atan2(x.z, x.x)) * (flipped ? -1 : 1);
+            int m = (int)Math.Round(turn / (2 * Math.PI / other.Count));
+            return ((m % other.Count) + other.Count) % other.Count;
+        }
+
+        // True if the neighbour's points sit exactly where ours do around the axis (same count,
+        // turned by a whole number of point spacings), so values can be copied one to one.
+        bool Aligned(Shape other, Func<V3, V3> map)
+        {
+            if (other.Count != Count) return false;
+            V3 x = map(other.Dir(0)) - map(new V3(0, 0, 0));
+            double steps = Math.Atan2(x.z, x.x) / (2 * Math.PI / Count);
+            return Math.Abs(steps - Math.Round(steps)) < 0.02;
+        }
+
+        // The neighbour's cross-section at one end in our directions, around its centre,
+        // counter-clockwise and without repeated points.
+        static V3[] Outline(Shape other, int otherEnd, Func<V3, V3> map)
+        {
+            V3[] ring = other.Ring(otherEnd, 96);
+            V3 zero = map(new V3(0, 0, 0));
+            var points = new List<V3>();
+            for (int i = 0; i < ring.Length; i++)
+            {
+                if (i % 97 == 96) continue;
+                V3 p = map(ring[i] - other.Center(otherEnd)) - zero;
+                points.Add(new V3(p.x, 0, p.z));
+            }
+            V3 x = map(new V3(1, 0, 0)) - zero, z = map(new V3(0, 0, 1)) - zero;
+            if (x.x * z.z - x.z * z.x < 0) points.Reverse();
+            return points.ToArray();
+        }
+
+        // Where a ray from the centre in direction u leaves the outline.
+        static bool Hit(V3[] outline, V3 u, out int segment, out V3 point)
+        {
+            segment = -1;
+            point = new V3(0, 0, 0);
+            double best = 1e-6;
+            for (int i = 0; i < outline.Length; i++)
+            {
+                V3 p = outline[i], d = outline[(i + 1) % outline.Length] - p;
+                double denominator = u.x * d.z - u.z * d.x;
+                if (Math.Abs(denominator) < 1e-14) continue;
+                double s = -(u.x * p.z - u.z * p.x) / denominator;
+                if (s < -1e-9 || s > 1 + 1e-9) continue;
+                double distance = V3.Dot(p + d * s, u);
+                if (distance <= best) continue;
+                best = distance;
+                segment = i;
+                point = p + d * s;
+            }
+            return segment >= 0;
+        }
+
+        // Puts the points of one end on the neighbour's outline, keeping our curve handles.
+        public void MatchSize(int end, Shape other, int otherEnd, Func<V3, V3> map)
+        {
+            SetNodeCount(other.Count);
+            bool aligned = Aligned(other, map);
+            V3[] outline = aligned ? null : Outline(other, otherEnd, map);
+            V3 middle = map(other.Center(otherEnd));
+            for (int n = 0; n < Count; n++)
+            {
+                double radius = 0, slide = 0;
+                if (aligned)
+                {
+                    bool flipped;
+                    V3 p = map(other.NodePos(otherEnd, Partner(other, map, n, out flipped))) - middle;
+                    radius = V3.Dot(p, Dir(n));
+                    slide = V3.Dot(p, Tangent(n));
+                }
+                else
+                {
+                    // Turned differently: keep our own point directions, so the handles stay valid.
+                    int segment;
+                    V3 point;
+                    if (Hit(outline, Dir(n), out segment, out point)) radius = V3.Dot(point, Dir(n));
+                }
+                Nodes[end, n][Param.Radius] = Clamp(Param.Radius, radius);
+                Nodes[end, n][Param.Slide] = Clamp(Param.Slide, slide);
+            }
+            if (Hollow && other.Hollow) Wall[end] = other.Wall[otherEnd];
+        }
+
+        // Gives one end the neighbour's curvature, keeping our points where they are.
+        // Side handles continue the neighbour's slope so that the joint is smooth.
+        public void MatchCurvature(int end, Shape other, int otherEnd, Func<V3, V3> map)
+        {
+            if (Aligned(other, map)) CopyHandles(end, other, otherEnd, map);
+            else FitHandles(end, other, otherEnd, map);
+            MatchSides(end, other, otherEnd, map);
+        }
+
+        void CopyHandles(int end, Shape other, int otherEnd, Func<V3, V3> map)
+        {
+            V3 zero = map(new V3(0, 0, 0));
+            for (int n = 0; n < Count; n++)
+            {
+                bool flipped;
+                int m = Partner(other, map, n, out flipped);
+                Node from = other.Nodes[otherEnd, m], to = Nodes[end, n];
+                for (int side = 0; side < 2; side++)
+                {
+                    bool outgoing = side == 0;
+                    bool theirs = flipped ? !outgoing : outgoing;
+                    double a = from[theirs ? Param.OutAngle : Param.InAngle] * Math.PI / 180;
+                    V3 handle = (other.Tangent(m) * Math.Cos(a) - other.Dir(m) * Math.Sin(a)) * (theirs ? 1 : -1);
+                    V3 rel = (map(handle) - zero) * (outgoing ? 1 : -1);
+                    Param angle = outgoing ? Param.OutAngle : Param.InAngle;
+                    to[angle] = Clamp(angle, Math.Atan2(-V3.Dot(rel, Dir(n)), V3.Dot(rel, Tangent(n))) * 180 / Math.PI);
+                    to[outgoing ? Param.OutLength : Param.InLength] = from[theirs ? Param.OutLength : Param.InLength];
+                }
+                to.mode = from.mode;
+            }
+        }
+
+        // Point counts or rotation differ: fit each of our curves to the matching piece of their outline.
+        void FitHandles(int end, Shape other, int otherEnd, Func<V3, V3> map)
+        {
+            V3[] outline = Outline(other, otherEnd, map);
+            for (int n = 0; n < Count; n++)
+            {
+                Node node = Nodes[end, n];
+                node[Param.InLength] = node[Param.OutLength] = 1;
+                node[Param.InAngle] = node[Param.OutAngle] = 0;
+            }
+            var middle = new V3(0, 0, 0);
+            for (int n = 0; n < Count; n++) middle += NodePos(end, n) * (1.0 / Count);
+
+            for (int n = 0; n < Count; n++)
+            {
+                int m = (n + 1) % Count, first, last;
+                V3 a, b;
+                V3 from = NodePos(end, n) - middle, to = NodePos(end, m) - middle;
+                if (from.Length < 1e-6 || to.Length < 1e-6) continue;
+                if (!Hit(outline, from.Normalized, out first, out a) || !Hit(outline, to.Normalized, out last, out b)) continue;
+
+                var line = new List<V3> { a };
+                for (int i = first; i != last && line.Count <= outline.Length;)
+                {
+                    i = (i + 1) % outline.Length;
+                    if ((outline[i] - line[line.Count - 1]).Length > 1e-9) line.Add(outline[i]);
+                }
+                if ((b - line[line.Count - 1]).Length > 1e-9) line.Add(b);
+
+                V3 t0, t1;
+                double alpha, beta;
+                if (!FitCurve(line, out t0, out t1, out alpha, out beta)) continue;
+                double outScale = HandleScale(a, b, n), inScale = HandleScale(b, a, m);
+                if (outScale > 1e-6)
+                {
+                    Nodes[end, n][Param.OutAngle] = Clamp(Param.OutAngle, Math.Atan2(-V3.Dot(t0, Dir(n)), V3.Dot(t0, Tangent(n))) * 180 / Math.PI);
+                    Nodes[end, n][Param.OutLength] = Clamp(Param.OutLength, alpha / outScale);
+                }
+                if (inScale > 1e-6)
+                {
+                    V3 forward = t1 * -1;
+                    Nodes[end, m][Param.InAngle] = Clamp(Param.InAngle, Math.Atan2(-V3.Dot(forward, Dir(m)), V3.Dot(forward, Tangent(m))) * 180 / Math.PI);
+                    Nodes[end, m][Param.InLength] = Clamp(Param.InLength, beta / inScale);
+                }
+            }
+
+            for (int n = 0; n < Count; n++)
+            {
+                Node node = Nodes[end, n];
+                if (Math.Abs(node[Param.InAngle] - node[Param.OutAngle]) > 1.5) { node.mode = HandleMode.Free; continue; }
+                node[Param.InAngle] = node[Param.OutAngle] = (node[Param.InAngle] + node[Param.OutAngle]) / 2;
+                node.mode = HandleMode.Aligned;
+                if (Math.Abs(node[Param.InLength] - node[Param.OutLength]) > 0.02) continue;
+                node[Param.InLength] = node[Param.OutLength] = (node[Param.InLength] + node[Param.OutLength]) / 2;
+                node.mode = HandleMode.Mirrored;
+            }
+        }
+
+        // Least-squares cubic through a polyline with the end directions fixed.
+        static bool FitCurve(List<V3> line, out V3 t0, out V3 t1, out double alpha, out double beta)
+        {
+            t0 = t1 = new V3(0, 0, 0);
+            alpha = beta = 0;
+            if (line.Count < 3) return false;
+            var run = new double[line.Count];
+            for (int i = 1; i < line.Count; i++) run[i] = run[i - 1] + (line[i] - line[i - 1]).Length;
+            double total = run[line.Count - 1];
+            if (total < 1e-6) return false;
+            Func<double, V3> at = s =>
+            {
+                int i = 1;
+                while (i < line.Count - 1 && run[i] < s) i++;
+                double f = (s - run[i - 1]) / (run[i] - run[i - 1]);
+                return line[i - 1] + (line[i] - line[i - 1]) * f;
+            };
+            V3 a = line[0], b = line[line.Count - 1];
+            double h = total / 100;
+            t0 = (at(h) * 4 - at(2 * h) - a * 3).Normalized;
+            t1 = (at(total - h) * 4 - at(total - 2 * h) - b * 3).Normalized;
+
+            const int samples = 32;
+            var target = new V3[samples];
+            var t = new double[samples];
+            for (int i = 0; i < samples; i++)
+            {
+                t[i] = (i + 1.0) / (samples + 1);
+                target[i] = at(t[i] * total);
+            }
+            for (int pass = 0; pass < 8; pass++)
+            {
+                double c00 = 0, c01 = 0, c11 = 0, x0 = 0, x1 = 0;
+                for (int i = 0; i < samples; i++)
+                {
+                    double v = t[i], u = 1 - v, b1 = 3 * u * u * v, b2 = 3 * u * v * v;
+                    V3 g = t0 * b1, k = t1 * b2;
+                    V3 rest = target[i] - (a * (u * u * u + b1) + b * (b2 + v * v * v));
+                    c00 += V3.Dot(g, g); c01 += V3.Dot(g, k); c11 += V3.Dot(k, k);
+                    x0 += V3.Dot(g, rest); x1 += V3.Dot(k, rest);
+                }
+                double det = c00 * c11 - c01 * c01;
+                if (Math.Abs(det) < 1e-12) { alpha = beta = total / 3; break; }
+                alpha = Math.Max(0, (x0 * c11 - x1 * c01) / det);
+                beta = Math.Max(0, (c00 * x1 - c01 * x0) / det);
+                // Move each sample's parameter to the closest point of the new curve.
+                V3 p1 = a + t0 * alpha, p2 = b + t1 * beta;
+                for (int i = 0; i < samples; i++)
+                {
+                    double v = t[i], u = 1 - v;
+                    V3 off = Bezier(a, p1, p2, b, v) - target[i];
+                    V3 d1 = (p1 - a) * (3 * u * u) + (p2 - p1) * (6 * u * v) + (b - p2) * (3 * v * v);
+                    V3 d2 = (p2 - p1 * 2 + a) * (6 * u) + (b - p2 * 2 + p1) * (6 * v);
+                    double slope = V3.Dot(d1, d1) + V3.Dot(off, d2);
+                    if (Math.Abs(slope) > 1e-12) t[i] = Math.Max(0, Math.Min(1, v - V3.Dot(off, d1) / slope));
+                }
+            }
+            return true;
+        }
+
+        // Side handles take the neighbour's slope, but their length is a share of OUR length.
+        void MatchSides(int end, Shape other, int otherEnd, Func<V3, V3> map)
+        {
+            V3 zero = map(new V3(0, 0, 0)), centre = map(other.Center(otherEnd));
+            for (int n = 0; n < Count; n++)
+            {
+                // Their two points on either side of ours, going around the axis.
+                int below = 0, above = 0;
+                double gapBelow = double.MaxValue, gapAbove = double.MaxValue;
+                for (int m = 0; m < other.Count; m++)
+                {
+                    V3 p = map(other.NodePos(otherEnd, m)) - centre;
+                    if (p.x * p.x + p.z * p.z < 1e-10) p = map(other.Dir(m)) - zero;
+                    double gap = Math.Atan2(p.z, p.x) - Angle(n);
+                    gap -= 2 * Math.PI * Math.Floor(gap / (2 * Math.PI));
+                    if (gap > 2 * Math.PI - 1e-6) gap = 0;
+                    if (gap < gapAbove) { gapAbove = gap; above = m; }
+                    double back = gap < 1e-6 ? 0 : 2 * Math.PI - gap;
+                    if (back < gapBelow) { gapBelow = back; below = m; }
+                }
+                double f = gapBelow + gapAbove < 1e-9 ? 0 : gapBelow / (gapBelow + gapAbove);
+
+                Func<int, V3> slope = m => (map(other.SideAxis(otherEnd, m)
+                    + other.Dir(m) * (other.Length * Math.Tan(other.Nodes[otherEnd, m][Param.Flare] * Math.PI / 180))) - zero).Normalized;
+                V3 d = (slope(below) * (1 - f) + slope(above) * f) * -1, axis = SideAxis(end, n);
+                Node node = Nodes[end, n];
+                if (d.y * axis.y > 1e-9)
+                {
+                    double radial = V3.Dot(d * (axis.y / d.y) - axis, Dir(n));
+                    node[Param.Flare] = Clamp(Param.Flare, Math.Atan(radial / Length) * 180 / Math.PI);
+                }
+                double share = other.Nodes[otherEnd, below][Param.FlareLength] * (1 - f) + other.Nodes[otherEnd, above][Param.FlareLength] * f;
+                if (share < 0.05) share = 1.0 / 3;
+                // The handle never reaches further than half of this part's length.
+                node[Param.FlareLength] = Math.Max(0.02, Math.Min(share, 0.5 * Math.Cos(node[Param.Flare] * Math.PI / 180)));
+            }
+        }
+
+        // The same shape seen through a mirror or turn, for KSP symmetry counterparts.
+        // map takes directions from this part into the counterpart.
+        public Shape Transformed(Func<V3, V3> map)
+        {
+            V3 x = map(new V3(1, 0, 0)), z = map(new V3(0, 0, 1));
+            bool flipped = x.x * z.z - x.z * z.x < 0, upsideDown = map(new V3(0, 1, 0)).y < 0;
+            var result = new Shape(0, Length, Count) { Hollow = Hollow };
+            for (int e = 0; e < 2; e++)
+            {
+                int to = upsideDown ? 1 - e : e;
+                result.Wall[to] = Wall[e];
+                V3 offset = map(new V3(OffX[e], 0, OffZ[e]));
+                result.OffX[to] = offset.x;
+                result.OffZ[to] = offset.z;
+                for (int n = 0; n < Count; n++)
+                {
+                    V3 dir = map(Dir(n));
+                    int m = ((int)Math.Round(Math.Atan2(dir.z, dir.x) / (2 * Math.PI / Count)) + 2 * Count) % Count;
+                    Node a = Nodes[e, n], b = result.Nodes[to, m];
+                    Array.Copy(a.v, b.v, a.v.Length);
+                    b.mode = a.mode;
+                    if (!flipped) continue;
+                    b[Param.Slide] = -a[Param.Slide];
+                    b[Param.InLength] = a[Param.OutLength];
+                    b[Param.OutLength] = a[Param.InLength];
+                    b[Param.InAngle] = -a[Param.OutAngle];
+                    b[Param.OutAngle] = -a[Param.InAngle];
+                }
+            }
+            return result;
+        }
+
+        public string Serialize()
+        {
+            var parts = new List<string> { "v3", Count.ToString(), Hollow ? "1" : "0", F(Wall[0]), F(Wall[1]),
+                F(Length), F(OffX[0]), F(OffZ[0]), F(OffX[1]), F(OffZ[1]) };
+            foreach (Node n in Nodes)
+            {
+                foreach (double d in n.v) parts.Add(F(d));
+                parts.Add(((int)n.mode).ToString());
+            }
+            return string.Join(";", parts.ToArray());
+        }
+        static string F(double d) => d.ToString("R", CultureInfo.InvariantCulture);
+
+        // Reads the current format and both earlier ones.
+        public static bool TryParse(string s, out Shape shape)
+        {
+            shape = new Shape();
+            var a = (s ?? "").Split(';');
+            int count = 4, first = 0, values = 7;
+            bool v3 = a[0] == "v3";
+            if (v3 || a[0] == "v2")
+            {
+                if (a.Length < 5 || !int.TryParse(a[1], out count)) return false;
+                first = v3 ? 5 : 2;
+                if (v3) values = 8;
+            }
+            if (count < MinNodes || count > MaxNodes || count % 2 != 0) return false;
+            if (a.Length - first != 5 + 2 * count * (values + 1)) return false;
+            Func<int, double?> read = i =>
+            {
+                double x;
+                if (!double.TryParse(a[i], NumberStyles.Float, CultureInfo.InvariantCulture, out x)
+                    || double.IsNaN(x) || double.IsInfinity(x)) return null;
+                return x;
+            };
+            var d = new double[a.Length - first];
+            for (int i = 0; i < d.Length; i++)
+            {
+                double? x = read(i + first);
+                if (x == null) return false;
+                d[i] = x.Value;
+            }
+            var result = new Shape(1.25, Math.Max(0.05, d[0]), count);
+            if (v3)
+            {
+                result.Hollow = a[2] == "1";
+                double? w0 = read(3), w1 = read(4);
+                if (w0 == null || w1 == null) return false;
+                result.Wall = new[] { Math.Max(0.01, w0.Value), Math.Max(0.01, w1.Value) };
+            }
+            result.OffX[0] = d[1]; result.OffZ[0] = d[2]; result.OffX[1] = d[3]; result.OffZ[1] = d[4];
+            int k = 5;
+            foreach (Node n in result.Nodes)
+            {
+                for (int i = 0; i < values; i++) n.v[i] = Clamp((Param)i, d[k++]);
+                n.mode = (HandleMode)Math.Max(0, Math.Min(2, (int)d[k++]));
+            }
+            shape = result;
+            return true;
+        }
+    }
+
+    // Undo/redo of one part's shape strings.
+    public class History
+    {
+        readonly List<string> states = new List<string>();
+        int index = -1;
+        public bool CanUndo => index > 0;
+        public bool CanRedo => index < states.Count - 1;
+        public string Undo() => states[--index];
+        public string Redo() => states[++index];
+
+        // Adds a new state. True if that changed an existing history.
+        public bool Record(string state)
+        {
+            if (index >= 0 && states[index] == state) return false;
+            states.RemoveRange(index + 1, states.Count - index - 1);
+            states.Add(state);
+            index++;
+            return index > 0;
+        }
+
+        // The shape was changed from outside (the game's own undo): move within the history if we can.
+        public void Sync(string state)
+        {
+            if (CanUndo && states[index - 1] == state) index--;
+            else if (CanRedo && states[index + 1] == state) index++;
+            else Record(state);
+        }
+    }
+
+    public class MeshData
+    {
+        public int SideIndexCount;       // Triangles before this are sides (and hole); the rest are ends
+        public List<V3> Vertices = new List<V3>();
+        public List<V3> Normals = new List<V3>();
+        public List<double> U = new List<double>(), V = new List<double>();
+        public List<int> Triangles = new List<int>();
+        public double Volume, Area, MaxWidth;
+
+        public static MeshData Build(Shape shape, int around = 0, int along = 48)
+        {
+            var m = new MeshData();
+            int count = shape.Count;
+            if (around == 0) around = Math.Max(4, 64 / count);
+            var rings = new V3[along + 1][];
+            for (int i = 0; i <= along; i++)
+            {
+                var r = rings[i] = shape.Ring((double)i / along, around);
+                double x0 = double.MaxValue, x1 = double.MinValue, z0 = x0, z1 = x1;
+                for (int k = 0; k < r.Length; k++)
+                {
+                    V3 v = r[k];
+                    x0 = Math.Min(x0, v.x); x1 = Math.Max(x1, v.x);
+                    z0 = Math.Min(z0, v.z); z1 = Math.Max(z1, v.z);
+                    int q = k / (around + 1), s = k % (around + 1);
+                    m.Add(v, (q + (double)s / around) / count, (double)i / along);
+                }
+                m.MaxWidth = Math.Max(m.MaxWidth, Math.Max(x1 - x0, z1 - z0));
+            }
+            int n = rings[0].Length;
+            for (int i = 0; i < along; i++)
+                for (int q = 0; q < count; q++)
+                    for (int s = 0; s < around; s++)
+                    {
+                        int a = i * n + q * (around + 1) + s, b = a + n;
+                        m.Tri(a, b, a + 1);
+                        m.Tri(a + 1, b, b + 1);
+                    }
+            int sideVertices = m.Vertices.Count;
+            if (shape.Hollow) m.AddHole(shape, rings, around);
+            // End caps get their own vertices so the rim stays sharp.
+            if (!shape.Hollow) m.SideIndexCount = m.Triangles.Count;
+            for (int e = 0; e < 2 && !shape.Hollow; e++)
+            {
+                int center = m.Vertices.Count;
+                m.Add(shape.Center(e), 0.5, 0.5);
+                double size = Size(rings[e * along], shape.Center(e));
+                foreach (V3 v in rings[e * along]) m.AddFlat(v, shape.Center(e), size);
+                for (int q = 0; q < count; q++)
+                    for (int s = 0; s < around; s++)
+                    {
+                        int a = center + 1 + q * (around + 1) + s;
+                        if (e == 0) m.Tri(center, a, a + 1); else m.Tri(center, a + 1, a);
+                    }
+            }
+            m.SmoothSeams(0, sideVertices, n, count, around);
+            if (shape.Hollow) m.SmoothSeams(sideVertices, sideVertices * 2, n, count, around);
+            for (int i = 0; i < m.Normals.Count; i++) m.Normals[i] = m.Normals[i].Normalized;
+            return m;
+        }
+
+        void AddHole(Shape shape, V3[][] rings, int around)
+        {
+            int along = rings.Length - 1, count = shape.Count, n = rings[0].Length, first = Vertices.Count;
+            var inner = new V3[along + 1][];
+            for (int i = 0; i <= along; i++)
+            {
+                inner[i] = shape.InnerRing(rings[i], (double)i / along);
+                for (int k = 0; k < n; k++)
+                    Add(inner[i][k], (k / (around + 1) + (double)(k % (around + 1)) / around) / count, (double)i / along);
+            }
+            for (int i = 0; i < along; i++)
+                for (int q = 0; q < count; q++)
+                    for (int s = 0; s < around; s++)
+                    {
+                        int a = first + i * n + q * (around + 1) + s, b = a + n;
+                        Tri(a, a + 1, b);
+                        Tri(a + 1, b + 1, b);
+                    }
+            SideIndexCount = Triangles.Count;
+            for (int e = 0; e < 2; e++)
+            {
+                int outer = Vertices.Count;
+                double size = Size(rings[e * along], shape.Center(e));
+                foreach (V3 v in rings[e * along]) AddFlat(v, shape.Center(e), size);
+                foreach (V3 v in inner[e * along]) AddFlat(v, shape.Center(e), size);
+                for (int q = 0; q < count; q++)
+                    for (int s = 0; s < around; s++)
+                    {
+                        int o = outer + q * (around + 1) + s, h = o + n;
+                        if (e == 1) { Tri(h, o + 1, o); Tri(h, h + 1, o + 1); }
+                        else { Tri(h, o, o + 1); Tri(h, o + 1, h + 1); }
+                    }
+            }
+        }
+
+        static double Size(V3[] ring, V3 center)
+        {
+            double size = 1e-3;
+            foreach (V3 v in ring) size = Math.Max(size, 2 * Math.Max(Math.Abs(v.x - center.x), Math.Abs(v.z - center.z)));
+            return size;
+        }
+
+        // Ends are textured flat, seen along the axis, like Procedural Parts ends.
+        void AddFlat(V3 v, V3 center, double size) => Add(v, 0.5 + (v.x - center.x) / size, 0.5 + (v.z - center.z) / size);
+
+        void Add(V3 v, double u, double w) { Vertices.Add(v); Normals.Add(new V3(0, 0, 0)); U.Add(u); V.Add(w); }
+
+        // Neighbouring segments have separate vertices. Join their shading unless it is a real crease.
+        void SmoothSeams(int from, int to, int perRing, int count, int around)
+        {
+            for (int ring = from; ring < to; ring += perRing)
+                for (int q = 0; q < count; q++)
+                {
+                    int a = ring + q * (around + 1) + around, b = ring + ((q + 1) % count) * (around + 1);
+                    V3 x = Normals[a].Normalized, y = Normals[b].Normalized;
+                    if (x.Length < 0.5) Normals[a] = Normals[b];
+                    else if (y.Length < 0.5) Normals[b] = Normals[a];
+                    else if (V3.Dot(x, y) > 0.82) Normals[a] = Normals[b] = x + y;      // under about 35 degrees
+                }
+        }
+
+        // Outward normal is cross(b-a, c-a), which is Unity's front face.
+        void Tri(int a, int b, int c)
+        {
+            Triangles.Add(a); Triangles.Add(b); Triangles.Add(c);
+            V3 p = Vertices[a], q = Vertices[b], r = Vertices[c];
+            V3 normal = V3.Cross(q - p, r - p);
+            Normals[a] += normal; Normals[b] += normal; Normals[c] += normal;
+            Volume += V3.Dot(p, V3.Cross(q, r)) / 6;
+            Area += normal.Length / 2;
+        }
+    }
+}
