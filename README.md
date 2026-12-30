@@ -73,9 +73,12 @@ Right-click a part, **Edit shape**. Drag the dots, or use the sliders and type a
   points never changes, so with fewer points than the other part the match can be slightly off.
 - Move gimbal: X and Z move points, Y changes the length.
 - Right-click the arrows beside a slider to step 0.5 (Shift 1, Ctrl 0.1, Alt 0.01). Left clicks do nothing there.
-- Turning an end: Tilt X, Tilt Z and Twist, or click the pink square and drag one of the three rings. The walls leave
-  a tilted end at a right angle, so the part bends; "Straight" makes them straight again. Parts stacked on the end
-  follow its tilt, but not its twist. Ctrl gives steps of 5 degrees.
+- Turning an end: click "Unlock rotation" (or U) first. Then pull a point along the part to tilt its end, or click the
+  pink square and drag one of the three rings, or use Tilt X, Tilt Z and Twist. The rings follow the turned face. While
+  rotation is locked, the ends keep their direction and pulling along the part changes the length. Parts stacked on
+  the end follow its tilt. Ctrl gives steps of 5 degrees.
+- Side handles stand at a right angle on the end face, wherever the point or the end is moved. "Straight" makes the
+  walls straight lines between the ends instead, and "Square" puts the handles back.
 - Hollow: wall thickness per end. Fuel volume is the wall only.
 - Handle modes: Mirrored, Aligned (same direction, separate lengths), Broken (a sharp corner).
 
@@ -146,6 +149,7 @@ The panel has a Full and a Compact tab; hover a Compact icon to see what it does
 | P | open / close | Y | Full / Compact |
 | G | move gimbal | N | show the handles of all points |
 | H | hide / show all handles | J | cut panel |
+| U | lock / unlock the rotation of the ends | | |
 | M | symmetry mode | O | link ends |
 | I | switch end | [ ] | previous / next point |
 | \ | select all / one | - = | fewer / more points |

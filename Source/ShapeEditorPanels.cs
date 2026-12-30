@@ -144,6 +144,15 @@ namespace ProceduralShapes
             Commit();
         }
 
+        void ToggleTurnLock() { turnLocked = !turnLocked; Say(turnLocked ? "The ends keep their direction" : "Pull a point along the part to tilt the end,\nor click the pink square for the rings"); }
+
+        void SquareSides()
+        {
+            tank.Shape.SquareSides(Single ? null : Ids(Targets(linkEnds)));
+            text.Clear();
+            Commit();
+        }
+
         void Straighten()
         {
             tank.Shape.Straighten(Single ? null : Ids(Targets(linkEnds)));
@@ -276,7 +285,7 @@ namespace ProceduralShapes
             string tip = "Right-click to " + verb + " by 0.5\nHold Shift for 1, Ctrl for 0.1, Alt for 0.01";
             GUI.Label(rect, new GUIContent(arrow, tip), GUI.skin.button);
             Event e = Event.current;
-            if (e.type != EventType.MouseDown || !rect.Contains(e.mousePosition)) return false;
+            if (!GUI.enabled || e.type != EventType.MouseDown || !rect.Contains(e.mousePosition)) return false;
             e.Use();                                   // a left click does nothing, not even drag the window
             return e.button == 1;
         }
@@ -464,8 +473,9 @@ namespace ProceduralShapes
                 GUILayout.EndHorizontal();
                 GUILayout.BeginHorizontal();
                 GUILayout.Label("Side walls:", GUILayout.Width(100));
-                if (GUILayout.Button("Straight")) Straighten();
-                if (GUILayout.Button(end == 0 ? "Nose cone at bottom" : "Nose cone at top")) NoseCone();
+                if (GUILayout.Button(new GUIContent("Straight", "Straight lines between the two ends"))) Straighten();
+                if (GUILayout.Button(new GUIContent("Square", SquareTip))) SquareSides();
+                if (GUILayout.Button(end == 0 ? "Nose at bottom" : "Nose at top")) NoseCone();
                 GUILayout.EndHorizontal();
                 if (viewNeighbour)
                 {
@@ -481,7 +491,10 @@ namespace ProceduralShapes
             if (Section("turn", "Position and rotation: " + (end == 0 ? "bottom end" : "top end")))
             {
                 foreach (Field f in OffsetFields()) Row(f, false);
+                if (GUILayout.Button(new GUIContent((turnLocked ? "Unlock rotation" : "Lock rotation") + Settings.Hint("lockRotation"), LockTip))) ToggleTurnLock();
+                GUI.enabled = !turnLocked;
                 foreach (Field f in TurnFields()) Row(f, false);
+                GUI.enabled = true;
                 if (GUILayout.Button(new GUIContent(end == 0 ? "Straighten the bottom end up" : "Straighten the top end up", "Offset, tilt and twist of this end back to 0"))) LevelEnd();
             }
 
@@ -515,6 +528,8 @@ namespace ProceduralShapes
             }
         }
 
+        const string LockTip = "Locked: the ends keep their direction.\nUnlocked: turn them with the rings, the sliders,\nor by pulling points along the part";
+        const string SquareTip = "Side handles at a right angle to the end faces";
         const string RestoreTip = "Make the whole part the same on both sides again.\nThe side of the selected point is kept";
 
         // ---- compact tab ----
@@ -639,6 +654,7 @@ namespace ProceduralShapes
                 if (Icon("outline-flat", "Round outline with one flat side")) ApplyProfile(Profile.FlatSide);
                 GUILayout.FlexibleSpace();
                 if (Icon("straight", "Straight sides")) Straighten();
+                if (Icon("square", SquareTip)) SquareSides();
                 if (Icon("nose", end == 0 ? "Nose cone on the bottom end" : "Nose cone on the top end")) NoseCone();
                 GUILayout.EndHorizontal();
             }
@@ -646,8 +662,11 @@ namespace ProceduralShapes
             if (Section("turn", "Position and rotation: " + (end == 0 ? "bottom" : "top")))
             {
                 foreach (Field f in OffsetFields()) Row(f, true);
+                GUI.enabled = !turnLocked;
                 foreach (Field f in TurnFields()) Row(f, true);
+                GUI.enabled = true;
                 GUILayout.BeginHorizontal();
+                if (Icon(turnLocked ? "lock" : "unlock", (turnLocked ? "Rotation of the ends is locked" : "Rotation of the ends is unlocked") + Settings.Hint("lockRotation") + "\n" + LockTip, turnLocked)) ToggleTurnLock();
                 if (Icon("level", "Offset, tilt and twist of this end back to 0")) LevelEnd();
                 GUILayout.EndHorizontal();
             }
@@ -802,6 +821,7 @@ namespace ProceduralShapes
             else if (tank == null || Busy) return;
             else if (Pressed("cutPanel")) ToggleCuts();
             else if (adding) return;
+            else if (Pressed("lockRotation")) ToggleTurnLock();
             else if (Pressed("tab")) SwitchTab();
             else if (Pressed("gimbal")) ToggleGimbal();
             else if (Pressed("showAll")) ToggleShowAll();

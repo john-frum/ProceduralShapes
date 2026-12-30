@@ -333,7 +333,7 @@ namespace ProceduralShapes
         }
 
         Vector2 CutArrowTip(Vector3 centre, int axis) =>
-            ToScreen(centre + tank.Main.ModelRoot.TransformDirection(LocalAxis(axis)) * ArmLength(centre));
+            ToScreen(centre + tank.Main.ModelRoot.TransformDirection(PartAxis(axis)) * ArmLength(centre));
 
         void PressCut(Vector2 mouse)
         {
@@ -348,8 +348,8 @@ namespace ProceduralShapes
             }
             else
             {
-                axisDirection = main.ModelRoot.TransformDirection(LocalAxis(hoverCut));
-                if (!AxisParameter(out axisFrom)) return;
+                axisDirection = main.ModelRoot.TransformDirection(PartAxis(hoverCut));
+                if (!AxisParameter(new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y), out axisFrom)) return;
             }
             cutArrow = hoverCut;
         }
@@ -377,7 +377,7 @@ namespace ProceduralShapes
             else
             {
                 float along;
-                if (!AxisParameter(out along)) return;
+                if (!AxisParameter(new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y), out along)) return;
                 double d = along - axisFrom;
                 move = new V3(cutArrow == 0 ? d : 0, cutArrow == 1 ? d : 0, cutArrow == 2 ? d : 0);
             }
@@ -394,7 +394,7 @@ namespace ProceduralShapes
         // ---- rings: turning a cutting part, or an end of a shape ----
 
         // Rings show for the selected cutting part in Turn mode, and for the end whose centre handle was clicked.
-        bool HasRings => PlacingCut(CutTool.Turn) || HandlesShown && gimbalKind == Kind.Center && (!Busy || ring >= 0);
+        bool HasRings => PlacingCut(CutTool.Turn) || !turnLocked && HandlesShown && gimbalKind == Kind.Center && (!Busy || ring >= 0);
 
         void RingFrame(out Vector3 centre, out Transform basis)
         {
@@ -408,8 +408,12 @@ namespace ProceduralShapes
             centre = tank.ToWorld(tank.Shape.Center(end));
         }
 
-        V3 AxisOfRing(int i) => i == 0 ? new V3(1, 0, 0) : i == 2 ? new V3(0, 0, 1)
-            : PlacingCut(CutTool.Turn) ? new V3(0, 1, 0) : tank.Shape.Up(end);
+        // An end's rings are turned with it: one lies in its face, the others stand on it.
+        V3 AxisOfRing(int i)
+        {
+            M3 frame = PlacingCut(CutTool.Turn) ? M3.Identity : tank.Shape.Frame(end);
+            return i == 0 ? frame.x : i == 1 ? frame.y : frame.z;
+        }
 
         // Two directions across an axis, the second a quarter turn further.
         static void Across(V3 axis, out V3 u, out V3 v)
@@ -525,8 +529,8 @@ namespace ProceduralShapes
                 s.Twist[end] = Math.Max(-Shape.MaxTwist, Math.Min(Shape.MaxTwist, round(s.Twist[end] - ringTotal * 180 / Math.PI)));
             else
             {
-                s.SetLean(end, M3.Around(ringAxis, ringTotal).Apply(s.Up(end)));
-                s.SetTilt(end, round(s.TiltX[end]), round(s.TiltZ[end]));
+                double degrees = ringTotal * 180 / Math.PI;
+                s.Turn(end, ringAxis, round(degrees) * Math.PI / 180);
             }
             text.Clear();
             Use(s);

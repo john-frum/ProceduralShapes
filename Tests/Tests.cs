@@ -179,6 +179,38 @@ class Tests
         Check(worst < 1e-6, "matching a turned end " + worst);
         low.RestoreSymmetry(MirrorPlane.X, 0); Func<V3, V3> mirror = v => new V3(-v.x, v.y, v.z);
         Check(Gap(low, low, mirror) < 1e-6 && low.TiltZ[1] == -10, "restoring X symmetry levels only the lean across X");
+        // Turning about the end's own directions, again and again.
+        var g3 = Odd(4); var dice = new Random(4); double slip = 0;
+        for (int i = 0; i < 60; i++)
+        {
+            M3 f0 = g3.Frame(1); V3 axis = i % 2 == 0 ? f0.x : f0.z; double angle = dice.NextDouble() * 0.6 - 0.3;
+            M3 f1 = M3.Around(axis, angle) * f0; g3.Turn(1, axis, angle); M3 now = g3.Frame(1);
+            if (f1.y.y > Math.Cos(79 * Math.PI / 180)) slip = Math.Max(slip, (now.x - f1.x).Length + (now.y - f1.y).Length);
+        }
+        Check(slip < 1e-3, "an end turns about its own directions, slip " + slip);
+        g3.Turn(1, new V3(1, 0, 0), 2); Check(Math.Sqrt(g3.TiltX[1] * g3.TiltX[1] + g3.TiltZ[1] * g3.TiltZ[1]) < 80.02, "never past the limit");
+
+        // Pulling a point.
+        for (int e = 0; e < 2; e++) for (int n = 0; n < 4; n++)
+        {
+            var pull = new Shape(1.25, 2); V3 was0 = pull.NodePos(e, n), across0 = pull.NodePos(e, (n + 2) % 4);
+            pull.Pull(e, n, Ids(Shape.Id(e, n)), 0.2);
+            Check(Near((pull.NodePos(e, n) - was0).y, 0.2, 1e-3) && Near((pull.NodePos(e, (n + 2) % 4) - across0).y, -0.2, 1e-3) && pull.Length == 2 && pull.Twist[e] == 0
+                  && pull.Nodes[e, n][Param.Radius] == 0.625, "pulling point " + n + " of end " + e + " tilts it");
+        }
+        Check(!new Shape().CanPull(1, Ids(16, 17, 18, 19)) && new Shape().CanPull(1, Ids(16, 17)), "all points together do not tilt");
+
+        // Side handles stand on the end face, wherever the point or the end goes.
+        var sq = new Shape(1.25, 2); sq.OffX[1] = 0.5; sq.OffZ[0] = -0.3; sq.SetTilt(1, 20, 35); sq.SetTilt(0, -15, 5); sq.Twist[1] = 25;
+        sq.Move(Grip.Node, sq.Targets(Ids(17), 17, new SymmetrySetting(), false), new V3(0.2, 0, 0.3)); double lean3 = 0;
+        for (int e = 0; e < 2; e++) for (int n = 0; n < 4; n++) lean3 = Math.Max(lean3, V3.Cross((sq.FlareTip(e, n) - sq.NodePos(e, n)).Normalized, sq.Up(e)).Length);
+        Check(lean3 < 1e-9, "side handles stay at a right angle to the end face");
+        sq = new Shape(1.25, 2); sq.OffX[1] = 0.8; sq.OffZ[1] = 0.4; sq.Straighten(); double bow3 = 0;
+        for (int i = 0; i <= 10; i++) for (int n = 0; n < 4; n++) { V3 a = sq.NodePos(0, n), b = sq.NodePos(1, n), p = sq.Ring(i / 10.0, 1)[n * 2]; bow3 = Math.Max(bow3, V3.Cross(p - a, (b - a).Normalized).Length); }
+        Check(bow3 < 1e-9, "Straight still gives straight walls on a skewed part");
+        Shape again3; Check(Shape.TryParse(sq.Serialize(), out again3) && Gap(sq, again3, v => v) < 1e-12 && new Shape().Serialize().StartsWith("v3"), "saved with its side handles");
+        sq.SetNodeCount(8); Check(Gap(sq, again3, v => v) < 0.045, "8 points on a skewed part " + Gap(sq, again3, v => v));
+
         var hollow = Odd(4); hollow.Hollow = true; hollow.SetTilt(1, 30, 10); hollow.Twist[1] = 30;
         Check(Vol(hollow) > 0 && Vol(hollow) < Vol(Odd(4)), "a turned hollow part");
     }

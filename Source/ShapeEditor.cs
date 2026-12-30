@@ -55,6 +55,7 @@ namespace ProceduralShapes
         }
         readonly List<Handle> handles = new List<Handle>();
         Handle? hover;             // the one under the mouse
+        bool turnLocked = true;    // the ends keep their direction, until the player unlocks them
         bool hidden;               // all nodes and handles switched off, to look at the shape
 
         Handle? drag;              // a dot being dragged
@@ -64,7 +65,7 @@ namespace ProceduralShapes
         float axisFrom;
         Vector2 dragMouse;
         string dragShape;          // the shape when the drag started
-        bool dragMoved, dragWasSelected;
+        bool dragMoved, dragWasSelected, dragTilts;
         Kind gimbalKind = Kind.Node;   // what the gimbal moves: the point, the end centre or one curve handle
         float axisSign;
 
@@ -214,6 +215,7 @@ namespace ProceduralShapes
             {
                 drag = null;
                 dragAxis = ring = cutArrow = -1;
+                dragTilts = false;
                 adding = false;
                 HideCuts();
                 grabbed = false;
@@ -272,7 +274,7 @@ namespace ProceduralShapes
             else if (dragAxis >= 0)
             {
                 if (Input.GetMouseButton(0)) DragGimbal(mouse);
-                else dragAxis = -1;
+                else { dragAxis = -1; dragTilts = false; }
             }
             else if (drag != null)
             {
@@ -415,8 +417,20 @@ namespace ProceduralShapes
 
         static float ArmLength(Vector3 world) => Vector3.Distance(Cam.transform.position, world) * 0.13f;
 
-        Vector3 LocalAxis(int axis) => axis == 0 ? Vector3.right : axis == 1 ? Vector3.up : Vector3.forward;
-        Vector3 AxisWorld(int axis) => tank.ModelRoot.TransformDirection(LocalAxis(axis));
+        static Vector3 PartAxis(int axis) => axis == 0 ? Vector3.right : axis == 1 ? Vector3.up : Vector3.forward;
+
+        // A point's arrows follow its end face. Those of the centre, and of the length, follow the part.
+        M3 ArrowFrame(int axis) => gimbalKind == Kind.Center || gimbalKind == Kind.Node && axis == 1 && !PullTilts
+            ? M3.Identity : tank.Shape.Frame(end);
+        V3 ArrowAxis(int axis)
+        {
+            M3 frame = ArrowFrame(axis);
+            return axis == 0 ? frame.x : axis == 1 ? frame.y : frame.z;
+        }
+        Vector3 AxisWorld(int axis) => EndDirection(end, ArrowAxis(axis));
+
+        // Does pulling the selected points along the part tilt the end? If not, that changes the length.
+        bool PullTilts => !turnLocked && tank.Shape.CanPull(end, selection);
         static double Component(V3 v, int axis) => axis == 0 ? v.x : axis == 1 ? v.y : v.z;
 
         Vector3 EndDirection(int e, V3 v) => tank.ModelRoot.TransformDirection(ModuleShapedTank.U(v));
@@ -445,22 +459,23 @@ namespace ProceduralShapes
         float AxisSign(int axis)
         {
             Shape s = tank.Shape;
+            V3 along3 = ArrowAxis(axis);
             if (gimbalKind == Kind.Center) return axis == 1 && end == 0 ? -1 : 1;
             V3 point = s.NodePos(end, node);
             double along;
             if (gimbalKind == Kind.Node)
             {
                 if (axis == 1) return end == 1 ? 1 : -1;       // the side handle points into the part
-                along = Component(point - s.Center(end), axis);
-                if (Math.Abs(along) < 0.05) along = Component(s.DirAt(end, node), axis);
+                along = V3.Dot(point - s.Center(end), along3);
+                if (Math.Abs(along) < 0.05) along = V3.Dot(s.DirAt(end, node), along3);
                 if (Math.Abs(along) < 0.05)
-                    along = -Component(s.RingTip(end, node, false) + s.RingTip(end, node, true) - point - point, axis);
+                    along = -V3.Dot(s.RingTip(end, node, false) + s.RingTip(end, node, true) - point - point, along3);
             }
             else
             {
                 V3 tip = gimbalKind == Kind.Flare ? s.FlareTip(end, node) : s.RingTip(end, node, gimbalKind == Kind.Out);
-                along = Component(tip - point, axis);
-                if (Math.Abs(along) < 0.02) along = Component(s.DirAt(end, node), axis);
+                along = V3.Dot(tip - point, along3);
+                if (Math.Abs(along) < 0.02) along = V3.Dot(s.DirAt(end, node), along3);
             }
             return along < -1e-6 ? -1 : 1;
         }
@@ -469,8 +484,8 @@ namespace ProceduralShapes
         bool HasAxis(int axis)
         {
             if (selection.Count == 0 && gimbalKind != Kind.Center) return false;
-            if (gimbalKind == Kind.In || gimbalKind == Kind.Out) return axis != 1 || tank.Shape.Rotated;
-            if (gimbalKind == Kind.Flare) return axis == 1 || Math.Abs(Component(tank.Shape.DirAt(end, node), axis)) > 0.1;
+            if (gimbalKind == Kind.In || gimbalKind == Kind.Out) return axis != 1;
+            if (gimbalKind == Kind.Flare) return axis == 1 || Math.Abs(Component(tank.Shape.Dir(node), axis)) > 0.1;
             return true;
         }
 
@@ -510,9 +525,9 @@ namespace ProceduralShapes
         }
 
         // Distance along the arrow's line closest to the mouse ray.
-        bool AxisParameter(out float along)
+        bool AxisParameter(Vector2 mouse, out float along)
         {
-            Ray ray = Cam.ScreenPointToRay(Input.mousePosition);
+            Ray ray = Cam.ScreenPointToRay(new Vector3(mouse.x, Screen.height - mouse.y, 0));
             Vector3 w = axisOrigin - ray.origin;
             float b = Vector3.Dot(axisDirection, ray.direction);
             float d = Vector3.Dot(axisDirection, w), e = Vector3.Dot(ray.direction, w);
@@ -528,7 +543,8 @@ namespace ProceduralShapes
             axisSign = AxisSign(axis);
             axisOrigin = GimbalOrigin();
             axisDirection = AxisWorld(axis) * axisSign;
-            if (!AxisParameter(out axisFrom)) return false;
+            if (!AxisParameter(mouse, out axisFrom)) return false;
+            dragTilts = axis == 1 && gimbalKind == Kind.Node && PullTilts;
             dragAxis = axis;
             dragShape = tank.Shape.Serialize();
             return true;
@@ -541,18 +557,24 @@ namespace ProceduralShapes
         {
             float along;
             Shape s;
-            if (!AxisParameter(out along) || !Shape.TryParse(dragShape, out s)) return;
-            double move = (along - axisFrom) * axisSign;       // along the part's own axis
+            if (!AxisParameter(mouse, out along) || !Shape.TryParse(dragShape, out s)) return;
+            double move = (along - axisFrom) * axisSign;       // along the arrow's own axis
             bool lengthwise = dragAxis == 1 && (gimbalKind == Kind.Node || gimbalKind == Kind.Center);
-            if (lengthwise)
+            if (dragTilts) PullEnd(s, move);
+            else if (lengthwise)
                 // Ends stay centred on the part, so twice the movement keeps the dragged end under the mouse.
                 s.Length = Snap(Math.Max(tank.MinLength, Math.Min(tank.MaxLength, s.Length + 2 * move * (end == 1 ? 1 : -1))));
             else
             {
-                V3 delta = dragAxis == 0 ? new V3(move, 0, 0) : dragAxis == 1 ? new V3(0, move, 0) : new V3(0, 0, move);
-                MoveGrabbed(s, gimbalKind, end, delta);
+                MoveGrabbed(s, gimbalKind, end, ArrowAxis(dragAxis) * move);
             }
             Use(s);
+        }
+
+        void PullEnd(Shape s, double rise)
+        {
+            s.Pull(end, node, selection, rise, Snapping ? 5 : 0);
+            text.Clear();
         }
 
         // Ctrl while dragging: round values.
@@ -699,7 +721,34 @@ namespace ProceduralShapes
             drag = handle;
             dragMouse = mouse;
             dragShape = tank.Shape.Serialize();
-            dragMoved = false;
+            dragMoved = dragTilts = false;
+        }
+
+        // Is the mouse pulling a point along the part, rather than across the end face?
+        // Told from the first few pixels, against how those directions look on screen.
+        bool PulledAlong(Handle h, Vector2 way)
+        {
+            Shape s = tank.Shape;
+            Vector2 root = ToScreen(h.world);
+            V3[] ways = { s.Up(h.end), s.DirAt(h.end, h.node), s.TangentAt(h.end, h.node) };
+            var lines = new Vector2[3];
+            float longest = 0;
+            for (int i = 0; i < 3; i++)
+            {
+                Vector2 to = ToScreen(h.world + EndDirection(h.end, ways[i]) * (ArmLength(h.world) * 0.3f));
+                lines[i] = new Vector2(to.x - root.x, to.y - root.y);
+                longest = Math.Max(longest, Vector2.Distance(to, root));
+            }
+            int found = -1;
+            float best = 0;
+            for (int i = 0; i < 3; i++)
+            {
+                float length = Mathf.Sqrt(lines[i].x * lines[i].x + lines[i].y * lines[i].y);
+                if (length < 1 || length < longest * 0.3f) continue;       // points at the camera
+                float match = Mathf.Abs(lines[i].x * way.x + lines[i].y * way.y) / length;
+                if (match > best) { best = match; found = i; }
+            }
+            return found == 0;
         }
 
         bool Project(out Vector3 local)
@@ -715,11 +764,25 @@ namespace ProceduralShapes
         void Drag(Handle h, Vector2 mouse)
         {
             if (!dragMoved && Vector2.Distance(mouse, dragMouse) < 4) return;
+            if (!dragMoved && h.kind == Kind.Node && PullTilts)
+            {
+                axisOrigin = h.world;
+                axisDirection = EndDirection(h.end, tank.Shape.Up(h.end));
+                dragTilts = PulledAlong(h, new Vector2(mouse.x - dragMouse.x, mouse.y - dragMouse.y)) && AxisParameter(dragMouse, out axisFrom);
+            }
             dragMoved = true;
-            Vector3 local;
-            if (!Project(out local)) return;
             Shape s;
             if (!Shape.TryParse(dragShape, out s)) return;
+            if (dragTilts)
+            {
+                float along;
+                if (!AxisParameter(mouse, out along)) return;
+                PullEnd(s, along - axisFrom);
+                Use(s);
+                return;
+            }
+            Vector3 local;
+            if (!Project(out local)) return;
             Vector3 d = local - dragFrom;
             V3 delta = new V3(d.x, d.y, d.z);
             MoveGrabbed(s, h.kind, h.end, delta);
@@ -729,6 +792,7 @@ namespace ProceduralShapes
         void Release(Handle h)
         {
             drag = null;
+            dragTilts = false;
             // A plain click (no drag) on one of several selected points selects just that one.
             if (!dragMoved && h.kind == Kind.Node && dragWasSelected) SelectOnly(Shape.Id(h.end, h.node));
         }
@@ -861,12 +925,13 @@ namespace ProceduralShapes
             string label = "";
             if (ring >= 0)
                 label = (ring == 1 ? "Twist " + Degrees(s.Twist[end])
-                    : "Tilt X " + Degrees(s.TiltX[end]) + "  Z " + Degrees(s.TiltZ[end])) + (Snapping ? "" : "\nCtrl: steps of 5\u00B0");
+                    : TiltText(s)) + (Snapping ? "" : "\nCtrl: steps of 5\u00B0");
             else if (Busy)
             {
                 Kind kind = drag != null ? drag.Value.kind : gimbalKind;
                 Node n = s.Nodes[end, node];
-                if (dragAxis == 1 && (kind == Kind.Node || kind == Kind.Center)) label = "Length " + Number(s.Length) + " m";
+                if (dragTilts) label = TiltText(s);
+                else if (dragAxis == 1 && (kind == Kind.Node || kind == Kind.Center)) label = "Length " + Number(s.Length) + " m";
                 else if (kind == Kind.Center) label = "Offset X " + Number(s.OffX[end]) + "  Z " + Number(s.OffZ[end]) + " m";
                 else if (kind == Kind.Node) label = "Radius " + Number(n[Param.Radius]) + "  Sideways " + Number(n[Param.Slide]) + " m";
                 else if (kind == Kind.Flare) label = "Tilt " + Degrees(n[Param.Flare]) + "  Length " + Number(n[Param.FlareLength]);
@@ -882,14 +947,16 @@ namespace ProceduralShapes
             {
                 Handle h = hover.Value;
                 string where = h.end == 1 ? "top end" : "bottom end";
-                label = h.kind == Kind.Node ? "Point " + (h.node + 1) + ", " + where
-                    : h.kind == Kind.Center ? "Shift the whole " + where + "\nClick for the rings that turn it"
+                label = h.kind == Kind.Node ? "Point " + (h.node + 1) + ", " + where + (turnLocked ? "" : "\nPull it along the part to tilt the end")
+                    : h.kind == Kind.Center ? "Shift the whole " + where + (turnLocked ? "\nUnlock rotation to turn it" + Settings.Hint("lockRotation") : "\nClick for the rings that turn it")
                     : h.kind == Kind.Flare ? "Side curve of point " + (h.node + 1)
                     : "Outline curve of point " + (h.node + 1);
             }
             else if (hoverRing >= 0) label = hoverRing == 1 ? "Twist this end" : "Tilt this end";
             MouseLabel(label);
         }
+
+        string TiltText(Shape s) => "Tilt X " + Degrees(s.TiltX[end]) + "  Z " + Degrees(s.TiltZ[end]);
 
         void MouseLabel(string label)
         {

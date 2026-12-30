@@ -34,6 +34,7 @@ namespace ProceduralShapes
             { "matchSize", "Semicolon" },
             { "matchCurvature", "Quote" },
             { "cutPanel", "J" },
+            { "lockRotation", "U" },
         };
 
         static readonly Dictionary<string, KeyCode> keys = new Dictionary<string, KeyCode>();
