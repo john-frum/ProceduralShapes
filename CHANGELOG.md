@@ -26,6 +26,11 @@
   group got a shape mirrored the wrong way, and stacked parts could come loose.
 - With mirror symmetry, a counterpart could end up slightly different while its part was changing length or position.
 
+**Structural part (new)**
+- A part without fuel, like the structural part of Procedural Parts, with the same mass, price and tooling rates in RP-1.
+- Experiment: its RP-1 tooling follows the area and outline of the cross-section instead of the widest measure, so
+  wings and lifting bodies no longer cost a fortune. A round part costs the same as before. Tanks are unchanged.
+
 Craft that use turned ends, shifted ends or cutting parts need this version once saved with it. In 1.1.0 a part with
 turned or shifted ends falls back to a plain cylinder, and holes are not shown.
 

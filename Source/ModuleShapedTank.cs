@@ -16,6 +16,11 @@ namespace ProceduralShapes
         [KSPField] public float baseEjectionForce = 250f;     // kN at 1.25 m
         [KSPField] public float dryMassPerM2 = 0.008f;        // t/m^2, only without RealFuels
         [KSPField] public float costPerM3 = 100f;             // only without RealFuels
+        // For parts that never hold fuel. Mass by volume instead of by area, and a hole weighs something too.
+        [KSPField] public float dryMassPerM3 = 0f;            // t/m^3 of material, 0 for mass by area
+        [KSPField] public float holeMassPerM3 = 0f;           // t/m^3 of the hole of a hollow part
+        [KSPField] public bool toolByShape = false;           // see ToolingSize; false is by the widest measure
+        [KSPField(guiActiveEditor = false, guiName = "Tooled as")] public string tooledAs = "";
         [KSPField(guiActiveEditor = true, guiName = "Volume", guiUnits = " m3", guiFormat = "F3")]
         public float volume;
 
@@ -671,7 +676,13 @@ namespace ProceduralShapes
             lastToolingType = ToolingTypeFromTank();
             if (!part.Modules.Contains("ModuleToolingDiamLen")) return;
             PartModule tool = part.Modules["ModuleToolingDiamLen"];
-            tool.Fields["partDiameter"].SetValue((float)System.Math.Max(0.1, System.Math.Round(data.MaxWidth, 3)), tool);
+            double diameter = toolByShape ? ToolingSize.Diameter(Shape) : data.MaxWidth;
+            tool.Fields["partDiameter"].SetValue((float)System.Math.Max(0.1, System.Math.Round(diameter, 3)), tool);
+            if (toolByShape)
+            {
+                tooledAs = diameter.ToString("0.00") + " m round (widest " + data.MaxWidth.ToString("0.00") + " m)";
+                Fields["tooledAs"].guiActiveEditor = true;
+            }
             tool.Fields["partLength"].SetValue((float)System.Math.Round(Shape.Length, 3), tool);
             if (lastToolingType == null) return;
             tool.Fields["toolingType"].SetValue(lastToolingType, tool);
@@ -685,11 +696,23 @@ namespace ProceduralShapes
             if (d != null) d.ejectionForce = baseEjectionForce * (float)(data.MaxWidth * data.MaxWidth / (1.25 * 1.25));
         }
 
+        MeshData holeOf;                  // what holeVolume belongs to
+        double holeVolume;
+        double HoleVolume()
+        {
+            if (holeOf == data) return holeVolume;
+            holeOf = data;
+            Shape solid = Shape.Copy();
+            solid.Hollow = false;
+            return holeVolume = Shape.Hollow ? System.Math.Max(0, MeshData.Build(solid).Volume - data.Volume) : 0;
+        }
+
         // Decoupler mass follows the diameter curve RealismOverhaul uses for procedural decouplers.
         public float GetModuleMass(float defaultMass, ModifierStagingSituation sit)
         {
             if (Shape == null || UsesRealFuels) return 0;
             if (Fuel != null) return Fuel.DryMass(data.Volume, data.Area) - defaultMass;
+            if (dryMassPerM3 > 0) return (float)(data.Volume * dryMassPerM3 + HoleVolume() * holeMassPerM3) - defaultMass;
             if (!isDecoupler) return (float)data.Area * dryMassPerM2 - defaultMass;
             float d = (float)data.MaxWidth;
             return 4 * (((0.0002f * d + 0.0075f) * d + 0.005f) * d) - defaultMass;

@@ -47,7 +47,7 @@ These pictures are from version 1.0.0. The handles are calmer now, and the panel
    ```
 3. `cd Source` then `dotnet build -c Release`. This also copies the mod into `DeployRoot/GameData/ProceduralShapes`.
 
-Geometry tests: `mcs Source/ShapeGeometry.cs Source/CutPart.cs Source/MeshCut.cs Tests/Tests.cs -out:t.exe && mono t.exe`
+Geometry tests: `mcs Source/ShapeGeometry.cs Source/ToolingSize.cs Source/CutPart.cs Source/MeshCut.cs Tests/Tests.cs -out:t.exe && mono t.exe`
 
 ## Using it
 Right-click a part, **Edit shape**. Drag the dots, or use the sliders and type a value + Enter.
@@ -105,6 +105,7 @@ Right-click a part, **Edit shape**. Drag the dots, or use the sliders and type a
   xenon, or empty. Fuel, mass and price follow the volume, in line with the stock FL-T tanks.
 - Tanks: Conventional (Basic Rocketry), Service Module (Advanced Flight Control), Isogrid, 10% lighter (Fuel
   Systems), and Balloon, 20% lighter but fragile (Large Volume Containment). The decoupler is in Engineering 101.
+- The structural part holds no fuel and is in General Construction.
 - Your technology sets the largest size:
 
 | Technology | Width | Length |
@@ -129,7 +130,8 @@ Right-click a part, **Edit shape**. Drag the dots, or use the sliders and type a
 - 4 to 16 points per end (even numbers).
 - Reducing the point count loses detail.
 - Nose cone puts the tip on the selected end. If the other end is already a point, the tip moves over.
-- RP-1 tooling uses the widest width and the length, so odd shapes are not charged extra.
+- RP-1 tooling of tanks uses the widest width and the length, so odd shapes are not charged extra, but wide, thin
+  ones are expensive. The structural part goes by its cross-section instead; see "Tooled as" in its right-click menu.
 - Tech nodes, entry costs and decoupler balance are starting values. RP-1 has no size limits by tech.
 
 ## In-game test list

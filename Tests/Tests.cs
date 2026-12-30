@@ -571,6 +571,33 @@ class Tests
         var snapTargets = snap.Targets(Ids(0), 0, both, false);
         snap.Move(Grip.Node, snapTargets, new V3(0.137, 0, 0), both); snap.Snap(Grip.Node, snapTargets);
         Check(Near(snap.Nodes[0, 0][Param.Radius], 1.15, 1e-9) && Near(snap.Nodes[0, 2][Param.Radius], 1.15, 1e-9), "snapping");
+
+        foreach (double roundSize in new[] { 0.3, 2, 10.0 })
+            foreach (int count in new[] { 4, 8, 16 })
+                Check(Near(ToolingSize.Diameter(new Shape(roundSize, 2, count)), roundSize, 5e-4), "tooling size of a round part, " + roundSize + " m, " + count + " points");
+        var tilted = new Shape(2, 6); tilted.SetLean(1, new V3(0.6, 0.8, 0));
+        Check(Near(ToolingSize.Diameter(tilted), 2, 0.03), "tooling size of a round part with a leaning end");
+        var cone = new Shape(1, 3); for (int n = 0; n < 4; n++) cone.Nodes[1, n][Param.Radius] = 1.5;
+        Check(Near(ToolingSize.Diameter(cone), 3, 5e-3), "tooling size of a cone is that of its wide end");
+        Func<double, double, Shape> Wing = (span, thick) =>
+        {
+            var wing = new Shape(span, 2);
+            for (int e = 0; e < 2; e++) wing.Nodes[e, 1][Param.Radius] = wing.Nodes[e, 3][Param.Radius] = thick / 2;
+            return wing;
+        };
+        Func<double, double> price = size0 => 0.0625 * (3250 * size0 * size0 + 7000 * size0 + 500);     // RP-1, first tooling, 2 m long
+        foreach (double span in new[] { 4, 10, 20.0 })
+        {
+            double size = ToolingSize.Diameter(Wing(span, 0.3));
+            Console.WriteLine("     " + span + " m wing, 0.3 m thick: tooled as " + size.ToString("0.00") + " m, " + price(size).ToString("0") + " instead of " + price(span).ToString("0"));
+            Check(price(size) < price(span) * 0.35, "a wing is much cheaper to tool, " + span + " m");
+        }
+        Check(ToolingSize.Diameter(Wing(10, 0.02)) > 2, "a paper-thin wing still pays for its skin");
+        double last = 0; bool rising = true;
+        for (double thick = 0.02; thick <= 10; thick += 0.1) { double size = ToolingSize.Diameter(Wing(10, thick)); rising &= size >= last - 1e-9; last = size; }
+        Check(rising, "a thicker part never costs less");
+        var box = new Shape(2, 2); box.ApplyProfile(0, Profile.Box); box.ApplyProfile(1, Profile.Box);
+        Check(ToolingSize.Diameter(box) <= box.Width() + 1e-9, "never dearer than by the widest measure");
         return failed;
     }
 }
