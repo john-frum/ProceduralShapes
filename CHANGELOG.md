@@ -1,6 +1,6 @@
 # Changelog
 
-## Next version (1.2.0)
+## 1.2.0
 **Turning the ends**
 - Each end can lean towards X or Z and twist around the part's axis, with sliders, with rings in the 3D view, or by
   pulling its points along the part. Rotation is locked until you unlock it (key U).
