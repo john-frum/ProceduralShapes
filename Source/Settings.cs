@@ -33,6 +33,7 @@ namespace ProceduralShapes
             { "copyRadial", "Slash" },
             { "matchSize", "Semicolon" },
             { "matchCurvature", "Quote" },
+            { "cutPanel", "J" },
         };
 
         static readonly Dictionary<string, KeyCode> keys = new Dictionary<string, KeyCode>();
@@ -71,7 +72,7 @@ namespace ProceduralShapes
                 ConfigNode root = File.Exists(FilePath) ? ConfigNode.Load(FilePath) : null;
                 ConfigNode n = root == null ? null : root.GetNode("SETTINGS");
                 // The whole panel does not fit on a small screen.
-                if ((n == null || n.GetValue("folded") == null) && UnityEngine.Screen.height < 1000) Folded.Add("values");
+                if ((n == null || n.GetValue("folded") == null) && UnityEngine.Screen.height < 1200) Folded.Add("values");
                 if (n == null) { Save(); return; }
                 Compact = n.GetValue("compact") == "True";
                 ShowAll = n.GetValue("showAll") == "True";

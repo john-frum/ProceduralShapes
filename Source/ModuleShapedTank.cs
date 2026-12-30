@@ -4,9 +4,10 @@ using UnityEngine;
 
 namespace ProceduralShapes
 {
-    public class ModuleShapedTank : PartModule, IPartCostModifier, IPartMassModifier
+    public class ModuleShapedTank : PartModule, IShapeOwner, IPartCostModifier, IPartMassModifier
     {
         [KSPField(isPersistant = true)] public string shapeData = "";
+        [KSPField(isPersistant = true)] public string cutData = "";      // the cutting parts
         [KSPField] public float defaultDiameter = 1.25f;
         [KSPField] public float defaultLength = 2f;
         [KSPField] public float minLength = 0.1f;
@@ -20,7 +21,14 @@ namespace ProceduralShapes
 
         public Shape Shape { get; set; }
         MeshData data;
-        readonly List<Mesh> ownedMeshes = new List<Mesh>();
+        Solid body;                       // data, prepared for cutting. Made when needed
+        // What is seen is the plain mesh, or the cut one if there are cutting parts. Everything physical
+        // (drag, colliders, volume, mass) uses the plain one.
+        Mesh plainSides, plainEnds, cutSides, cutEnds, aero;
+        List<CutPart> cuts = new List<CutPart>();
+        string cutsRead = "";
+        bool cutPending;                  // the cut mesh is behind; see Recut
+        float nextCut;
         string lastToolingType;
 
         // Parent of the generated mesh. Created if KSP did not provide one.
@@ -46,6 +54,38 @@ namespace ProceduralShapes
             base.OnLoad(node);
             // Prefab compile: build a default mesh for the icon and drag cube.
             if (HighLogic.LoadedScene == GameScenes.LOADING) Rebuild(false);
+        }
+
+        public ModuleShapedTank Main => this;
+        public string SavedShape { get => shapeData; set => shapeData = value; }
+        public double MinLength => minLength;
+        public double MaxLength => maxLength;
+        public double WidthLimit => CareerLimits.Diameter;
+
+        // The cutting parts. After changing them, call CutsChanged.
+        public List<CutPart> Cuts
+        {
+            get
+            {
+                if (cutsRead != cutData) { cuts = CutPart.ParseAll(cutData); cutsRead = cutData; CutsVersion++; }
+                return cuts;
+            }
+        }
+
+        public int CutsVersion { get; private set; }        // goes up with every change
+
+        // Shape and cutting parts in one string, for undo.
+        public string State
+        {
+            get => string.IsNullOrEmpty(cutData) ? shapeData : shapeData + "\n" + cutData;
+            set
+            {
+                string[] both = value.Split('\n');
+                shapeData = both[0];
+                cutData = both.Length > 1 ? both[1] : "";
+                Shape s;
+                if (Shape.TryParse(shapeData, out s)) Shape = s;
+            }
         }
 
         public override void OnStart(StartState state)
@@ -108,12 +148,17 @@ namespace ProceduralShapes
         [KSPEvent(guiActiveEditor = true, guiName = "Edit shape")]
         public void EditShape() => ShapeEditor.Open(this);
 
-        void OnDestroy() => ShapeEditor.Unregister(this);
+        void OnDestroy()
+        {
+            ShapeEditor.Unregister(this);
+            foreach (Mesh m in new[] { plainSides, plainEnds, cutSides, cutEnds, aero }) if (m != null) Destroy(m);
+        }
 
         void Update()
         {
             // RealFuels has no callback for a tank type change, so watch for it.
             if (HighLogic.LoadedSceneIsEditor && ToolingTypeFromTank() != lastToolingType) UpdateTooling();
+            if (cutPending && Time.realtimeSinceStartup >= nextCut) Recut();
         }
 
         // Called by the editor after any change.
@@ -122,6 +167,45 @@ namespace ProceduralShapes
             Apply();
             SyncSymmetry();
             GameEvents.onEditorShipModified.Fire(EditorLogic.fetch.ship);
+        }
+
+        // Called by the editor after any change to the cutting parts. Only the look changes, so the
+        // game and other mods are not told until the change is finished.
+        public void CutsChanged()
+        {
+            cutsRead = cutData = CutPart.SerializeAll(cuts);
+            CutsVersion++;
+            Recut();
+            foreach (Part p in part.symmetryCounterparts)
+            {
+                var other = p.FindModuleImplementing<ModuleShapedTank>();
+                if (other == null) continue;
+                CopyCuts(other);
+                other.Recut();
+            }
+        }
+
+        void CopyCuts(ModuleShapedTank other)
+        {
+            if (cutData.Length == 0 || part.symMethod != SymmetryMethod.Mirror) { other.cutData = cutData; return; }
+            System.Func<V3, V3> map = MirrorMap(other);
+            var list = new List<CutPart>();
+            foreach (CutPart c in Cuts) list.AddRange(c.Transformed(map));
+            other.cutData = CutPart.SerializeAll(list);
+        }
+
+        // Directions in this part to those in its mirrored counterpart.
+        System.Func<V3, V3> MirrorMap(ModuleShapedTank other)
+        {
+            // Mirrored parts sit on opposite sides of the plane, so their offset is its normal.
+            Vector3 normal = other.part.transform.position - part.transform.position;
+            normal = normal.sqrMagnitude > 1e-6f ? normal.normalized : Vector3.right;
+            return v =>
+            {
+                Vector3 world = Vector3.Reflect(ModelRoot.TransformDirection(U(v)), normal);
+                Vector3 local = other.ModelRoot.InverseTransformDirection(world);
+                return new V3(local.x, local.y, local.z);
+            };
         }
 
         // Gives the KSP symmetry counterparts this part's shape, mirrored where KSP mirrors the part.
@@ -133,18 +217,8 @@ namespace ProceduralShapes
                 var other = p.FindModuleImplementing<ModuleShapedTank>();
                 if (other == null) continue;
                 Shape copy = Shape.Copy();
-                if (part.symMethod == SymmetryMethod.Mirror)
-                {
-                    // Mirrored parts sit on opposite sides of the plane, so their offset is its normal.
-                    Vector3 normal = p.transform.position - part.transform.position;
-                    normal = normal.sqrMagnitude > 1e-6f ? normal.normalized : Vector3.right;
-                    copy = Shape.Transformed(v =>
-                    {
-                        Vector3 world = Vector3.Reflect(ModelRoot.TransformDirection(U(v)), normal);
-                        Vector3 local = other.ModelRoot.InverseTransformDirection(world);
-                        return new V3(local.x, local.y, local.z);
-                    });
-                }
+                if (part.symMethod == SymmetryMethod.Mirror) copy = Shape.Transformed(MirrorMap(other));
+                CopyCuts(other);
                 other.Shape = copy;
                 other.Apply();
             }
@@ -201,6 +275,7 @@ namespace ProceduralShapes
             Shape parsed;
             Shape = Shape.TryParse(shapeData, out parsed) ? parsed : new Shape(defaultDiameter, defaultLength);
             data = MeshData.Build(Shape);
+            body = null;
             volume = (float)data.Volume;
 
             Transform model = ModelRoot;
@@ -227,8 +302,6 @@ namespace ProceduralShapes
                 normals[i] = U(data.Normals[i]);
                 uv[i] = new Vector2((float)data.U[i], (float)data.V[i]);
             }
-            foreach (Mesh old in ownedMeshes) Destroy(old);
-            ownedMeshes.Clear();
             // Same names as Procedural Parts, so that its texture sets fit.
             var triangles = data.Triangles.ToArray();
             int split = data.SideIndexCount;
@@ -236,36 +309,97 @@ namespace ProceduralShapes
             var ends = new int[triangles.Length - split];
             System.Array.Copy(triangles, sides, split);
             System.Array.Copy(triangles, split, ends, 0, ends.Length);
-            SetSurface(root, shader, "sides", v, normals, uv, sides);
-            SetSurface(root, shader, "ends", v, normals, uv, ends);
+            Replace(ref plainSides, NewMesh("sides", v, normals, uv, sides));
+            Replace(ref plainEnds, NewMesh("ends", v, normals, uv, ends));
+            Surface(root, shader, "sides");
+            Surface(root, shader, "ends");
+            // Ferram Aerospace Research is pointed at this copy (see FAR.cfg), so that holes stay cosmetic there too.
+            if (part.Modules.Contains("GeometryPartModule"))
+            {
+                Transform t = root.Find("PPS_aero");
+                if (t == null)
+                {
+                    t = NewChild("PPS_aero", root).transform;
+                    t.gameObject.AddComponent<MeshFilter>();
+                }
+                Replace(ref aero, NewMesh("aero", v, normals, uv, triangles));
+                t.GetComponent<MeshFilter>().sharedMesh = aero;
+            }
+            Recut();
 
             BuildColliders(root);
             UpdateNodes(moveParts);
         }
 
-        void SetSurface(Transform root, Shader shader, string name, Vector3[] vertices, Vector3[] normals, Vector2[] uv, int[] triangles)
+        // Shows the part with its holes, or plain if it has none. Many holes take a while, and this is
+        // called on every step of a drag, so then the look follows a little later (see Update).
+        void Recut()
+        {
+            cutPending = false;
+            bool any = Cuts.Exists(c => c.On);
+            if (any && HighLogic.LoadedSceneIsEditor && cutSides != null && Time.realtimeSinceStartup < nextCut) { cutPending = true; return; }
+            MeshCut cut = null;
+            if (any)
+            {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                try { cut = CutPart.Cut(data, ref body, Cuts); }
+                catch (System.Exception e) { Debug.LogException(e); }     // the plain part is better than none
+                float took = (float)watch.Elapsed.TotalSeconds;
+                nextCut = Time.realtimeSinceStartup + (took > 0.02f ? took * 3 : 0);
+            }
+            if (cut == null)
+            {
+                Show(plainSides, plainEnds);
+                Replace(ref cutSides, null);
+                Replace(ref cutEnds, null);
+                return;
+            }
+            var v = cut.Vertices.ConvertAll(U).ToArray();
+            var normals = cut.Normals.ConvertAll(U).ToArray();
+            var uv = new Vector2[v.Length];
+            for (int i = 0; i < v.Length; i++) uv[i] = new Vector2((float)cut.U[i], (float)cut.V[i]);
+            Mesh sides = NewMesh("sides", v, normals, uv, cut.Sides.ToArray()), ends = NewMesh("ends", v, normals, uv, cut.Ends.ToArray());
+            Show(sides, ends);
+            Replace(ref cutSides, sides);
+            Replace(ref cutEnds, ends);
+        }
+
+        void Show(Mesh sides, Mesh ends)
+        {
+            Transform root = ModelRoot.Find("PPS_root");
+            root.Find("sides").GetComponent<MeshFilter>().sharedMesh = sides;
+            root.Find("ends").GetComponent<MeshFilter>().sharedMesh = ends;
+        }
+
+        static void Replace(ref Mesh slot, Mesh mesh)
+        {
+            if (slot != null) Destroy(slot);
+            slot = mesh;
+        }
+
+        static Mesh NewMesh(string name, Vector3[] vertices, Vector3[] normals, Vector2[] uv, int[] triangles)
         {
             var mesh = new Mesh { name = name };
+            if (vertices.Length > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
             mesh.vertices = vertices;
             mesh.normals = normals;
             mesh.uv = uv;
             mesh.triangles = triangles;
             mesh.RecalculateTangents();
             mesh.RecalculateBounds();
+            return mesh;
+        }
 
-            Transform surface = root.Find(name);
-            if (surface == null)
-            {
-                surface = NewChild(name, root).transform;
-                surface.gameObject.AddComponent<MeshFilter>();
-                var renderer = surface.gameObject.AddComponent<MeshRenderer>();
-                if (shader != null)
-                    renderer.material = new Material(shader) { color = new Color(0.75f, 0.75f, 0.75f) };
-                else
-                    Debug.LogWarning("[ProceduralShapes] No shader found for " + part.name);
-            }
-            surface.GetComponent<MeshFilter>().sharedMesh = mesh;
-            ownedMeshes.Add(mesh);
+        void Surface(Transform root, Shader shader, string name)
+        {
+            if (root.Find(name) != null) return;
+            Transform surface = NewChild(name, root).transform;
+            surface.gameObject.AddComponent<MeshFilter>();
+            var renderer = surface.gameObject.AddComponent<MeshRenderer>();
+            if (shader != null)
+                renderer.material = new Material(shader) { color = new Color(0.75f, 0.75f, 0.75f) };
+            else
+                Debug.LogWarning("[ProceduralShapes] No shader found for " + part.name);
         }
 
         // Destroy only happens at the end of the frame, so also take the object out of the part now.
@@ -374,31 +508,48 @@ namespace ProceduralShapes
 
         void UpdateNodes(bool moveParts)
         {
-            MoveNode("top", ToPart(Shape.Center(1)), moveParts);
-            MoveNode("bottom", ToPart(Shape.Center(0)), moveParts);
-            if (part.srfAttachNode != null) part.srfAttachNode.position = ToPart((Shape.NodePos(0, 0) + Shape.NodePos(1, 0)) * 0.5);
+            MoveNode("top", Shape.Center(1), Shape.Up(1), moveParts);
+            MoveNode("bottom", Shape.Center(0), Shape.Up(0) * -1, moveParts);
+            if (part.srfAttachNode == null) return;
+            part.srfAttachNode.position = ToPart(Shape.Rotated ? Shape.Ring(0.5, 1)[0] : (Shape.NodePos(0, 0) + Shape.NodePos(1, 0)) * 0.5);
         }
 
-        void MoveNode(string id, Vector3 position, bool moveParts)
+        // Moves an attach node to its end, facing out of it. A part attached there comes along: it
+        // moves with the end and swings with its tilt. Its own turn around the stack stays as it is.
+        void MoveNode(string id, V3 centre, V3 outward, bool moveParts)
         {
             AttachNode node = part.FindAttachNode(id);
             if (node == null) return;
-            Vector3 delta = position - node.position;
+            Vector3 position = ToPart(centre), delta = position - node.position;
+            Vector3 facing = part.transform.InverseTransformDirection(ModelRoot.TransformDirection(U(outward))).normalized, before = node.orientation;
             node.position = node.originalPosition = position;
+            node.orientation = node.originalOrientation = facing;
             Part other = node.attachedPart;
             if (!moveParts || other == null || !HighLogic.LoadedSceneIsEditor) return;
             Vector3 world = part.transform.TransformVector(delta);
+            Vector3 from = part.transform.TransformDirection(before), to = part.transform.TransformDirection(facing);
+            bool swings = (facing - before).sqrMagnitude > 1e-9f;
             if (other == part.parent)
             {
                 // We are the child: move ourselves so the joint stays closed.
                 part.transform.position -= world;
+                if (swings) Swing(part, part.transform.TransformPoint(position), Quaternion.FromToRotation(to, from));
                 part.attPos0 = part.transform.localPosition;
+                if (swings) part.attRotation0 = part.transform.localRotation;
             }
             else if (other.parent == part)
             {
                 other.transform.position += world;
+                if (swings) Swing(other, part.transform.TransformPoint(position), Quaternion.FromToRotation(from, to));
                 other.attPos0 = other.transform.localPosition;
+                if (swings) other.attRotation0 = other.transform.localRotation;
             }
+        }
+
+        static void Swing(Part p, Vector3 pivot, Quaternion turn)
+        {
+            p.transform.position = pivot + turn * (p.transform.position - pivot);
+            p.transform.rotation = turn * p.transform.rotation;
         }
 
         void SendVolume()
@@ -412,7 +563,10 @@ namespace ProceduralShapes
 
         void UpdateDrag()
         {
+            // The holes are only for show, so the drag is that of the part without them.
+            if (cutSides != null) Show(plainSides, plainEnds);
             DragCube cube = DragCubeSystem.Instance.RenderProceduralDragCube(part);
+            if (cutSides != null) Show(cutSides, cutEnds);
             part.DragCubes.ClearCubes();
             part.DragCubes.Cubes.Add(cube);
             part.DragCubes.ResetCubeWeights();

@@ -18,6 +18,27 @@ namespace ProceduralShapes
         public V3 Normalized { get { double l = Length; return l > 1e-12 ? this * (1 / l) : new V3(0, 0, 0); } }
     }
 
+    // Three directions a frame's own x, y and z point in. Also used for mirrored frames.
+    public struct M3
+    {
+        public V3 x, y, z;
+        public M3(V3 x, V3 y, V3 z) { this.x = x; this.y = y; this.z = z; }
+        public static readonly M3 Identity = new M3(new V3(1, 0, 0), new V3(0, 1, 0), new V3(0, 0, 1));
+        public V3 Apply(V3 v) => x * v.x + y * v.y + z * v.z;
+        public V3 Inverse(V3 v) => new V3(V3.Dot(x, v), V3.Dot(y, v), V3.Dot(z, v));
+        public static M3 operator *(M3 a, M3 b) => new M3(a.Apply(b.x), a.Apply(b.y), a.Apply(b.z));
+        public bool Mirrors => V3.Dot(V3.Cross(x, y), z) < 0;
+
+        // Turns by an angle in radians around a direction, counter-clockwise seen from its tip.
+        public static M3 Around(V3 axis, double angle)
+        {
+            V3 k = axis.Normalized;
+            double c = Math.Cos(angle), s = Math.Sin(angle);
+            Func<V3, V3> turn = v => v * c + V3.Cross(k, v) * s + k * (V3.Dot(k, v) * (1 - c));
+            return new M3(turn(new V3(1, 0, 0)), turn(new V3(0, 1, 0)), turn(new V3(0, 0, 1)));
+        }
+    }
+
     public enum HandleMode { Mirrored, Aligned, Free }
     public enum Symmetry { Off, Radial, Mirror }
     public enum MirrorPlane { X, Z, Both }     // X: left and right of the X = 0 plane swap
@@ -66,6 +87,9 @@ namespace ProceduralShapes
         public double Kappa => 4.0 / 3 * Math.Tan(Math.PI / (2 * Count));
         public double Length = 2;
         public double[] OffX = new double[2], OffZ = new double[2];   // end centres (0 bottom, 1 top)
+        // How each end is turned, in degrees: leaning towards X and Z, and around the part's axis (from X to Z).
+        public double[] TiltX = new double[2], TiltZ = new double[2], Twist = new double[2];
+        public const double MaxTilt = 80, MaxTwist = 360;
         public Node[,] Nodes;                                         // [end, node], node 0 = +X, towards +Z
         public bool Hollow;
         public double[] Wall = { 0.1, 0.1 };                          // wall thickness at each end
@@ -82,6 +106,55 @@ namespace ProceduralShapes
         public double Angle(int n) => 2 * Math.PI * (n % Count) / Count;
         public V3 Dir(int n) => new V3(Math.Cos(Angle(n)), 0, Math.Sin(Angle(n)));
         public V3 Tangent(int n) => new V3(-Math.Sin(Angle(n)), 0, Math.Cos(Angle(n)));
+
+        public bool Leans => TiltX[0] != 0 || TiltZ[0] != 0 || TiltX[1] != 0 || TiltZ[1] != 0;
+        public bool Rotated => Leans || Twist[0] != 0 || Twist[1] != 0;
+
+        static M3 Lean(double x, double z)
+        {
+            double angle = Math.Sqrt(x * x + z * z);
+            return angle < 1e-9 ? M3.Identity : M3.Around(new V3(z, 0, -x), angle * Math.PI / 180);
+        }
+        static M3 Turned(double degrees)
+        {
+            double c = Math.Cos(degrees * Math.PI / 180), s = Math.Sin(degrees * Math.PI / 180);
+            return new M3(new V3(c, 0, s), new V3(0, 1, 0), new V3(-s, 0, c));
+        }
+        M3 Lean(int end) => TiltX[end] == 0 && TiltZ[end] == 0 ? M3.Identity : Lean(TiltX[end], TiltZ[end]);
+
+        // The directions an end's points are measured in. Its y stands straight up from the end face.
+        public M3 Frame(int end) => Twist[end] == 0 ? Lean(end) : Lean(end) * Turned(Twist[end]);
+        public V3 Up(int end) => Frame(end).y;
+        public V3 DirAt(int end, int n) => Frame(end).Apply(Dir(n));
+        public V3 TangentAt(int end, int n) => Frame(end).Apply(Tangent(n));
+
+        // Leans an end so that its upward side points along up. Beyond the limit it goes as far as it can.
+        public void SetLean(int end, V3 up)
+        {
+            up = up.Normalized;
+            double flat = Math.Sqrt(up.x * up.x + up.z * up.z);
+            double angle = Math.Min(MaxTilt, Math.Atan2(flat, up.y) * 180 / Math.PI);
+            TiltX[end] = flat < 1e-9 ? 0 : up.x / flat * angle;
+            TiltZ[end] = flat < 1e-9 ? 0 : up.z / flat * angle;
+        }
+
+        public void SetTilt(int end, double x, double z)
+        {
+            double angle = Math.Sqrt(x * x + z * z), scale = angle > MaxTilt ? MaxTilt / angle : 1;
+            TiltX[end] = x * scale;
+            TiltZ[end] = z * scale;
+        }
+
+        public void ClearRotation() { TiltX = new double[2]; TiltZ = new double[2]; Twist = new double[2]; }
+
+        // Runs something that works on the plain cross-sections, as if no end were turned.
+        void Unrotated(Action action)
+        {
+            double[] x = TiltX, z = TiltZ, t = Twist;
+            ClearRotation();
+            try { action(); }
+            finally { TiltX = x; TiltZ = z; Twist = t; }
+        }
 
         public static double Clamp(Param p, double x)
         {
@@ -208,8 +281,12 @@ namespace ProceduralShapes
         // every other target, turned or mirrored into its place.
         public void Move(Grip grip, IEnumerable<Target> targets, V3 delta, SymmetrySetting sym = null)
         {
+            bool first = true;
             foreach (Target target in targets)
             {
+                // From the part's directions to those of the end that was grabbed. Others move alike in their own.
+                if (first) delta = Frame(target.Id / MaxNodes).Inverse(delta);
+                first = false;
                 int e = target.Id / MaxNodes, n = target.Id % MaxNodes;
                 V3 d = target.Apply(delta);
                 bool mirrored = sym != null && OnMirror(n, sym);
@@ -230,7 +307,8 @@ namespace ProceduralShapes
                 }
                 else if (g == Grip.Side)
                 {
-                    V3 rel = FlareTip(e, n) + d - NodePos(e, n), axis = SideAxis(e, n);
+                    M3 frame = Frame(e);
+                    V3 rel = frame.Inverse(FlareTip(e, n) - NodePos(e, n)) + d, axis = frame.Inverse(SideAxis(e, n));
                     double along = Math.Max(0.02, rel.y / axis.y);
                     double radial = V3.Dot(rel - axis * along, u);
                     node[Param.FlareLength] = Clamp(Param.FlareLength, along);
@@ -239,9 +317,9 @@ namespace ProceduralShapes
                 else
                 {
                     bool outgoing = g == Grip.OutHandle;
-                    double scale = HandleScale(NodePos(e, n), NodePos(e, Neighbour(n, outgoing)), n);
+                    double scale = HandleScale(LocalPos(e, n), LocalPos(e, Neighbour(n, outgoing)), n);
                     if (scale < 1e-6) continue;
-                    V3 rel = (RingTip(e, n, outgoing) + d - NodePos(e, n)) * (outgoing ? 1 : -1);
+                    V3 rel = (LocalTip(e, n, outgoing) + d) * (outgoing ? 1 : -1);
                     double x = V3.Dot(rel, t), y = V3.Dot(rel, u);
                     Param angle = outgoing ? Param.OutAngle : Param.InAngle, length = outgoing ? Param.OutLength : Param.InLength;
                     double a = Clamp(angle, Math.Atan2(-y, x) * 180 / Math.PI);
@@ -302,30 +380,41 @@ namespace ProceduralShapes
             for (int n = 0; n < Count; n++)
             {
                 if (ids != null && !ids.Contains(Id(0, n)) && !ids.Contains(Id(1, n))) continue;
-                double a = Math.Atan((Nodes[1, n][Param.Radius] - Nodes[0, n][Param.Radius]) / Length) * 180 / Math.PI;
-                Nodes[0, n][Param.Flare] = Clamp(Param.Flare, a);
-                Nodes[1, n][Param.Flare] = Clamp(Param.Flare, -a);
+                V3 line = UntwistedPos(1, n) - UntwistedPos(0, n), axis = Center(1) - Center(0);
+                for (int e = 0; e < 2; e++)
+                {
+                    // The straight line to the other end, seen from this one. Offsets are part of the side's own direction.
+                    V3 d = Lean(e).Inverse(line);
+                    double radial = d.y > 1e-6 ? V3.Dot(d * (Length / d.y) - axis, Dir(n)) : 0;
+                    Nodes[e, n][Param.Flare] = Clamp(Param.Flare, Math.Atan(radial / Length) * 180 / Math.PI * (e == 0 ? 1 : -1));
+                }
                 Nodes[0, n][Param.FlareLength] = Nodes[1, n][Param.FlareLength] = 1.0 / 3;
             }
         }
 
         public V3 Center(int end) => new V3(OffX[end], (end - 0.5) * Length, OffZ[end]);
-        public V3 NodePos(int end, int n) =>
-            Center(end) + Dir(n) * Nodes[end, n][Param.Radius] + Tangent(n) * Nodes[end, n][Param.Slide];
+        // A point in its end's own directions, from the end's centre.
+        V3 LocalPos(int end, int n) => Dir(n) * Nodes[end, n][Param.Radius] + Tangent(n) * Nodes[end, n][Param.Slide];
+        public V3 NodePos(int end, int n) => Center(end) + Frame(end).Apply(LocalPos(end, n));
+        V3 UntwistedPos(int end, int n) => Center(end) + Lean(end).Apply(LocalPos(end, n));
 
-        // Direction a side handle runs in, before its tilt.
-        V3 SideAxis(int end, int n)
+        // Direction a side handle runs in, before its tilt: straight out of the end face, plus any skew.
+        V3 SideAxis(int end, int n) => SideAxis(end, n, Frame(end));
+        V3 SideAxis(int end, int n, M3 frame)
         {
-            V3 axis = Center(1) - Center(0) + Tangent(n) * (Nodes[1, n][Param.Slide] - Nodes[0, n][Param.Slide]);
+            V3 axis = Lean(end).Apply(Center(1) - Center(0))
+                + frame.Apply(Tangent(n) * (Nodes[1, n][Param.Slide] - Nodes[0, n][Param.Slide]));
             return axis * (end == 0 ? 1 : -1);
         }
 
-        public V3 FlareTip(int end, int n)
+        // Side handle from its point.
+        V3 SideHandle(int end, int n, M3 frame)
         {
             Node nd = Nodes[end, n];
             double radial = Length * Math.Tan(nd[Param.Flare] * Math.PI / 180);
-            return NodePos(end, n) + (SideAxis(end, n) + Dir(n) * radial) * nd[Param.FlareLength];
+            return (SideAxis(end, n, frame) + frame.Apply(Dir(n)) * radial) * nd[Param.FlareLength];
         }
+        public V3 FlareTip(int end, int n) => NodePos(end, n) + SideHandle(end, n, Frame(end));
 
         int Neighbour(int n, bool outgoing) => (n + (outgoing ? 1 : Count - 1)) % Count;
 
@@ -342,14 +431,14 @@ namespace ProceduralShapes
             return t * ((outgoing ? 1 : -1) * len * scale);
         }
 
-        public V3 RingTip(int end, int n, bool outgoing)
+        V3 LocalTip(int end, int n, bool outgoing)
         {
             Node nd = Nodes[end, n];
-            V3 p = NodePos(end, n);
-            return p + RingHandle(n, outgoing,
+            return RingHandle(n, outgoing,
                 nd[outgoing ? Param.OutLength : Param.InLength], nd[outgoing ? Param.OutAngle : Param.InAngle],
-                HandleScale(p, NodePos(end, Neighbour(n, outgoing)), n));
+                HandleScale(LocalPos(end, n), LocalPos(end, Neighbour(n, outgoing)), n));
         }
+        public V3 RingTip(int end, int n, bool outgoing) => NodePos(end, n) + Frame(end).Apply(LocalTip(end, n, outgoing));
 
         static V3 Bezier(V3 a, V3 b, V3 c, V3 d, double t)
         {
@@ -357,30 +446,53 @@ namespace ProceduralShapes
             return a * (u * u * u) + b * (3 * u * u * t) + c * (3 * u * t * t) + d * (t * t * t);
         }
 
+        // The middle line of a part with leaning ends. It leaves both end faces at a right angle.
+        V3 Spine(double t)
+        {
+            V3 axis = Center(1) - Center(0);
+            return Bezier(Center(0), Center(0) + Lean(0).Apply(axis) * (1.0 / 3), Center(1) - Lean(1).Apply(axis) * (1.0 / 3), Center(1), t);
+        }
+
+        // Which way the cross-section at height t faces.
+        M3 LeanAt(double t) => !Leans ? M3.Identity
+            : Lean(TiltX[0] * (1 - t) + TiltX[1] * t, TiltZ[0] * (1 - t) + TiltZ[1] * t);
+
         // Cross-section at height t (0..1): Count Bezier segments of (segments + 1) points.
+        // The twist comes last: the straight part is wrung around its middle line, so it stays as wide.
         public V3[] Ring(double t, int segments)
         {
             var p = new V3[Count];
-            double w = t * t * (3 - 2 * t);
+            double w = t * t * (3 - 2 * t), height = 0;
+            M3 lean = LeanAt(t), low = Lean(0), high = Lean(1);
+            V3 middle = Leans ? Spine(t) : new V3(0, 0, 0);
             for (int n = 0; n < Count; n++)
             {
-                p[n] = Bezier(NodePos(0, n), FlareTip(0, n), FlareTip(1, n), NodePos(1, n), t);
+                V3 a = UntwistedPos(0, n), b = UntwistedPos(1, n);
+                p[n] = Bezier(a, a + SideHandle(0, n, low), b + SideHandle(1, n, high), b, t);
+                height += (p[n].y / Length + 0.5) / Count;
                 if (Nodes[0, n][Param.Radius] < 0 || Nodes[1, n][Param.Radius] < 0) continue;
                 // A tilted side may not carry a point across the axis.
                 double h = p[n].y / Length + 0.5;
-                double r = V3.Dot(p[n] - (Center(0) * (1 - h) + Center(1) * h), Dir(n));
-                if (r < 0) p[n] = p[n] - Dir(n) * r;
+                V3 axis = Leans ? middle : Center(0) * (1 - h) + Center(1) * h, u = lean.Apply(Dir(n));
+                double r = V3.Dot(p[n] - axis, u);
+                if (r < 0) p[n] = p[n] - u * r;
             }
             var ring = new V3[Count * (segments + 1)];
             for (int q = 0; q < Count; q++)
             {
                 int m = (q + 1) % Count;
                 Func<int, Param, double> mix = (n, k) => Nodes[0, n][k] * (1 - w) + Nodes[1, n][k] * w;
-                V3 c1 = p[q] + RingHandle(q, true, mix(q, Param.OutLength), mix(q, Param.OutAngle), HandleScale(p[q], p[m], q));
-                V3 c2 = p[m] + RingHandle(m, false, mix(m, Param.InLength), mix(m, Param.InAngle), HandleScale(p[m], p[q], m));
+                V3 gap = lean.Inverse(p[m] - p[q]), zero = new V3(0, 0, 0);
+                V3 c1 = p[q] + lean.Apply(RingHandle(q, true, mix(q, Param.OutLength), mix(q, Param.OutAngle), HandleScale(zero, gap, q)));
+                V3 c2 = p[m] + lean.Apply(RingHandle(m, false, mix(m, Param.InLength), mix(m, Param.InAngle), HandleScale(gap, zero, m)));
                 for (int s = 0; s <= segments; s++)
                     ring[q * (segments + 1) + s] = Bezier(p[q], c1, c2, p[m], (double)s / segments);
             }
+            double twist = Twist[0] * (1 - t) + Twist[1] * t;
+            if (twist == 0) return ring;
+            if (!Leans) middle = Center(0) * (1 - height) + Center(1) * height;
+            M3 turn = Turned(twist);
+            for (int i = 0; i < ring.Length; i++) ring[i] = middle + lean.Apply(turn.Apply(lean.Inverse(ring[i] - middle)));
             return ring;
         }
 
@@ -391,12 +503,13 @@ namespace ProceduralShapes
             foreach (V3 p in ring) c += p * (1.0 / ring.Length);
             double wall = Wall[0] * (1 - t) + Wall[1] * t;
             var inner = new V3[ring.Length];
+            V3 up = LeanAt(t).y;
             for (int i = 0; i < ring.Length; i++)
             {
-                V3 d = new V3(ring[i].x - c.x, 0, ring[i].z - c.z);
+                V3 d = ring[i] - c, rise = up * V3.Dot(d, up);
+                d -= rise;
                 double r = d.Length;
-                V3 q = c + d * (r > wall ? (r - wall) / r : 0);
-                inner[i] = new V3(q.x, ring[i].y, q.z);
+                inner[i] = c + rise + d * (r > wall ? (r - wall) / r : 0);
             }
             return inner;
         }
@@ -406,6 +519,11 @@ namespace ProceduralShapes
         {
             count = Math.Max(MinNodes, Math.Min(MaxNodes, count & ~1));
             if (count == Count) return;
+            Unrotated(() => ChangeNodeCount(count));
+        }
+
+        void ChangeNodeCount(int count)
+        {
             var result = new Shape(0, Length, count);
             for (int e = 0; e < 2; e++)
             {
@@ -470,6 +588,8 @@ namespace ProceduralShapes
             bool pointed = true;
             for (int n = 0; n < Count; n++) if (Nodes[wide, n][Param.Radius] > 0.001) pointed = false;
             OffX[tip] = OffX[wide]; OffZ[tip] = OffZ[wide];
+            TiltX[tip] = TiltZ[tip] = 0;
+            Twist[tip] = Twist[wide];
             for (int n = 0; n < Count; n++)
             {
                 if (pointed)
@@ -537,7 +657,8 @@ namespace ProceduralShapes
             int kept = keep < 0 ? 0 : side(keep);
             for (int e = 0; e < 2; e++)
             {
-                if (acrossX) OffX[e] = 0; else OffZ[e] = 0;
+                if (acrossX) OffX[e] = TiltX[e] = 0; else OffZ[e] = TiltZ[e] = 0;
+                Twist[e] = 0;
                 for (int n = 0; n < Count; n++)
                 {
                     int m = (acrossX ? Count + Count / 2 - n : Count - n) % Count;
@@ -663,7 +784,21 @@ namespace ProceduralShapes
         // Puts the points of one end on the neighbour's outline, keeping our curve handles.
         // The number of points never changes, so with fewer points than the neighbour the
         // result is as close as our points allow.
-        public void MatchSize(int end, Shape other, int otherEnd, Func<V3, V3> map)
+        public void MatchSize(int end, Shape other, int otherEnd, Func<V3, V3> map) =>
+            FaceToFace(end, other, otherEnd, map, (o, m) => PlainMatchSize(end, o, otherEnd, m));
+
+        // Compares two touching ends as if neither were turned.
+        void FaceToFace(int end, Shape other, int otherEnd, Func<V3, V3> map, Action<Shape, Func<V3, V3>> match)
+        {
+            if (!Rotated && !other.Rotated) { match(other, map); return; }
+            M3 mine = Frame(end), theirs = other.Frame(otherEnd);
+            V3 centre = other.Center(otherEnd);
+            Shape plain = other.Copy();
+            plain.ClearRotation();
+            Unrotated(() => match(plain, v => mine.Inverse(map(centre + theirs.Apply(v - centre)))));
+        }
+
+        void PlainMatchSize(int end, Shape other, int otherEnd, Func<V3, V3> map)
         {
             bool aligned = Aligned(other, map);
             V3[] outline = aligned ? null : Outline(other, otherEnd, map);
@@ -695,7 +830,10 @@ namespace ProceduralShapes
 
         // Gives one end the neighbour's curvature, keeping our points where they are.
         // Side handles continue the neighbour's slope so that the joint is smooth.
-        public void MatchCurvature(int end, Shape other, int otherEnd, Func<V3, V3> map)
+        public void MatchCurvature(int end, Shape other, int otherEnd, Func<V3, V3> map) =>
+            FaceToFace(end, other, otherEnd, map, (o, m) => PlainMatchCurvature(end, o, otherEnd, m));
+
+        void PlainMatchCurvature(int end, Shape other, int otherEnd, Func<V3, V3> map)
         {
             if (Aligned(other, map)) CopyHandles(end, other, otherEnd, map);
             else FitHandles(end, Outline(other, otherEnd, map));
@@ -829,7 +967,7 @@ namespace ProceduralShapes
                 V3 point;
                 if (Hit(outline, Dir(n), out segment, out point)) Nodes[end, n][Param.Radius] = V3.Dot(point, Dir(n));
             }
-            FitHandles(end, outline);
+            Unrotated(() => FitHandles(end, outline));
         }
 
         // Widest measure of the part, across X or Z, as used for tooling and size limits.
@@ -989,6 +1127,10 @@ namespace ProceduralShapes
                 V3 offset = map(new V3(OffX[e], 0, OffZ[e]));
                 result.OffX[to] = offset.x;
                 result.OffZ[to] = offset.z;
+                V3 lean = map(new V3(TiltX[e], 0, TiltZ[e])) * (upsideDown ? -1 : 1);
+                result.TiltX[to] = lean.x;
+                result.TiltZ[to] = lean.z;
+                result.Twist[to] = flipped ? -Twist[e] : Twist[e];
                 for (int n = 0; n < Count; n++)
                 {
                     V3 dir = map(Dir(n));
@@ -1009,8 +1151,10 @@ namespace ProceduralShapes
 
         public string Serialize()
         {
-            var parts = new List<string> { "v3", Count.ToString(), Hollow ? "1" : "0", F(Wall[0]), F(Wall[1]),
-                F(Length), F(OffX[0]), F(OffZ[0]), F(OffX[1]), F(OffZ[1]) };
+            // Without turned ends, version 1.1 of the mod can still read the shape.
+            var parts = new List<string> { Rotated ? "v4" : "v3", Count.ToString(), Hollow ? "1" : "0", F(Wall[0]), F(Wall[1]) };
+            for (int e = 0; e < 2 && Rotated; e++) parts.AddRange(new[] { F(TiltX[e]), F(TiltZ[e]), F(Twist[e]) });
+            parts.AddRange(new[] { F(Length), F(OffX[0]), F(OffZ[0]), F(OffX[1]), F(OffZ[1]) });
             foreach (Node n in Nodes)
             {
                 foreach (double d in n.v) parts.Add(F(d));
@@ -1020,17 +1164,17 @@ namespace ProceduralShapes
         }
         static string F(double d) => d.ToString("R", CultureInfo.InvariantCulture);
 
-        // Reads the current format and both earlier ones.
+        // Reads the current format and all earlier ones.
         public static bool TryParse(string s, out Shape shape)
         {
             shape = new Shape();
             var a = (s ?? "").Split(';');
             int count = 4, first = 0, values = 7;
-            bool v3 = a[0] == "v3";
+            bool v4 = a[0] == "v4", v3 = a[0] == "v3" || v4;
             if (v3 || a[0] == "v2")
             {
                 if (a.Length < 5 || !int.TryParse(a[1], out count)) return false;
-                first = v3 ? 5 : 2;
+                first = v4 ? 11 : v3 ? 5 : 2;
                 if (v3) values = 8;
             }
             if (count < MinNodes || count > MaxNodes || count % 2 != 0) return false;
@@ -1056,6 +1200,13 @@ namespace ProceduralShapes
                 double? w0 = read(3), w1 = read(4);
                 if (w0 == null || w1 == null) return false;
                 result.Wall = new[] { Math.Max(0.01, w0.Value), Math.Max(0.01, w1.Value) };
+                for (int e = 0; e < 2 && v4; e++)
+                {
+                    double? x = read(5 + 3 * e), z = read(6 + 3 * e), t = read(7 + 3 * e);
+                    if (x == null || z == null || t == null) return false;
+                    result.SetTilt(e, x.Value, z.Value);
+                    result.Twist[e] = Math.Max(-MaxTwist, Math.Min(MaxTwist, t.Value));
+                }
             }
             result.OffX[0] = d[1]; result.OffZ[0] = d[2]; result.OffX[1] = d[3]; result.OffZ[1] = d[4];
             int k = 5;
@@ -1144,8 +1295,9 @@ namespace ProceduralShapes
             {
                 int center = m.Vertices.Count;
                 m.Add(shape.Center(e), 0.5, 0.5);
-                double size = Size(rings[e * along], shape.Center(e));
-                foreach (V3 v in rings[e * along]) m.AddFlat(v, shape.Center(e), size);
+                M3 frame = shape.Frame(e);
+                double size = Size(rings[e * along], shape.Center(e), frame);
+                foreach (V3 v in rings[e * along]) m.AddFlat(v, shape.Center(e), size, frame);
                 for (int q = 0; q < count; q++)
                     for (int s = 0; s < around; s++)
                     {
@@ -1181,9 +1333,10 @@ namespace ProceduralShapes
             for (int e = 0; e < 2; e++)
             {
                 int outer = Vertices.Count;
-                double size = Size(rings[e * along], shape.Center(e));
-                foreach (V3 v in rings[e * along]) AddFlat(v, shape.Center(e), size);
-                foreach (V3 v in inner[e * along]) AddFlat(v, shape.Center(e), size);
+                M3 frame = shape.Frame(e);
+                double size = Size(rings[e * along], shape.Center(e), frame);
+                foreach (V3 v in rings[e * along]) AddFlat(v, shape.Center(e), size, frame);
+                foreach (V3 v in inner[e * along]) AddFlat(v, shape.Center(e), size, frame);
                 for (int q = 0; q < count; q++)
                     for (int s = 0; s < around; s++)
                     {
@@ -1194,15 +1347,23 @@ namespace ProceduralShapes
             }
         }
 
-        static double Size(V3[] ring, V3 center)
+        static double Size(V3[] ring, V3 center, M3 frame)
         {
             double size = 1e-3;
-            foreach (V3 v in ring) size = Math.Max(size, 2 * Math.Max(Math.Abs(v.x - center.x), Math.Abs(v.z - center.z)));
+            foreach (V3 v in ring)
+            {
+                V3 d = frame.Inverse(v - center);
+                size = Math.Max(size, 2 * Math.Max(Math.Abs(d.x), Math.Abs(d.z)));
+            }
             return size;
         }
 
         // Ends are textured flat, seen along the axis, like Procedural Parts ends.
-        void AddFlat(V3 v, V3 center, double size) => Add(v, 0.5 + (v.x - center.x) / size, 0.5 + (v.z - center.z) / size);
+        void AddFlat(V3 v, V3 center, double size, M3 frame)
+        {
+            V3 d = frame.Inverse(v - center);
+            Add(v, 0.5 + d.x / size, 0.5 + d.z / size);
+        }
 
         void Add(V3 v, double u, double w) { Vertices.Add(v); Normals.Add(new V3(0, 0, 0)); U.Add(u); V.Add(w); }
 

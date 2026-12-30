@@ -17,7 +17,8 @@ namespace ProceduralShapes
         public static void Open(ModuleShapedTank t)
         {
             if (instance == null) return;
-            if (instance.tank == t) return;                  // keep the selection
+            if (instance.tank != null && instance.tank.Main == t) return;                  // keep the selection
+            instance.CloseCuts();
             instance.drag = null;
             instance.dragAxis = -1;
             instance.gimbalKind = Kind.Node;
@@ -26,7 +27,13 @@ namespace ProceduralShapes
             instance.Attach(t);
         }
 
-        ModuleShapedTank tank;
+        IShapeOwner owner;
+        // What is being edited: a part or one of its cutting parts. Null once KSP has destroyed the part.
+        IShapeOwner tank
+        {
+            get => owner != null && (UnityEngine.Object)owner != null && owner.Main != null ? owner : null;
+            set => owner = value;
+        }
         readonly SymmetrySetting symmetry = new SymmetrySetting();
         bool linkEnds = true;
         readonly HashSet<int> selection = new HashSet<int> { 0 };
@@ -75,7 +82,7 @@ namespace ProceduralShapes
         float messageUntil, summaryAt;
 
         bool Single => Shape.IsSingle(selection, linkEnds);
-        bool Busy => drag != null || dragAxis >= 0;
+        bool Busy => drag != null || dragAxis >= 0 || ring >= 0 || cutArrow >= 0;
 
         void Awake()
         {
@@ -92,6 +99,7 @@ namespace ProceduralShapes
             GameEvents.onPartActionUIShown.Remove(OnActionWindow);
             InputLockManager.RemoveControlLock(Lock);
             if (blocker != null) Destroy(blocker);
+            CloseCuts();
             tanks.Clear();
             instance = null;
         }
@@ -106,7 +114,7 @@ namespace ProceduralShapes
         // Right-clicking one of our parts opens the editor along with KSP's part menu.
         void OnActionWindow(UIPartActionWindow menu, Part p)
         {
-            if (!Settings.OpenOnRightClick || p == null || overPanel) return;
+            if (!Settings.OpenOnRightClick || p == null || overPanel || adding) return;
             var module = p.FindModuleImplementing<ModuleShapedTank>();
             if (module != null && module.Shape != null) Open(module);
         }
@@ -114,11 +122,11 @@ namespace ProceduralShapes
         static Camera Cam => EditorLogic.fetch != null && EditorLogic.fetch.editorCamera != null
             ? EditorLogic.fetch.editorCamera : Camera.main;
 
-        void Attach(ModuleShapedTank t)
+        void Attach(IShapeOwner t)
         {
             tank = t;
             if (!histories.TryGetValue(openId, out history)) histories[openId] = history = new History();
-            history.Sync(t.Shape.Serialize());
+            history.Sync(t.Main.State);
             text.Clear();
             summaryAt = 0;
         }
@@ -134,7 +142,7 @@ namespace ProceduralShapes
         void Reattach()
         {
             ModuleShapedTank found = tanks.Find(t => t != null && t.part.craftID == openId && t.Shape != null);
-            if (found != null) { Attach(found); lostFrames = 0; }
+            if (found != null) { Attach(found); lostFrames = 0; SelectCut(Math.Min(cutIndex, found.Cuts.Count - 1)); }
             else if (++lostFrames > 120) { openId = 0; lostFrames = 0; }      // the part was deleted
         }
 
@@ -205,7 +213,9 @@ namespace ProceduralShapes
             if (tank == null)
             {
                 drag = null;
-                dragAxis = -1;
+                dragAxis = ring = cutArrow = -1;
+                adding = false;
+                HideCuts();
                 grabbed = false;
                 guard = 0;
                 InputLockManager.RemoveControlLock(Lock);
@@ -213,6 +223,7 @@ namespace ProceduralShapes
                 return;
             }
             Prune(tank.Shape);
+            TrackCuts();
             if (message.Length > 0 && Time.realtimeSinceStartup > messageUntil) message = "";
             if (Time.realtimeSinceStartup >= summaryAt)
             {
@@ -222,11 +233,23 @@ namespace ProceduralShapes
             if (Input.GetMouseButtonDown(0) && !overPanel) unfocus = true;
 
             CollectHandles();
+            hoverRing = Busy || overPanel ? -1 : HoverRing(mouse);
             hover = Busy || overPanel ? null : Pick(mouse);
-            if (!Busy && HandlesShown && Input.GetMouseButtonDown(0) && !overPanel)
+            if (hover != null) hoverRing = -1;             // dots lie on top of the rings
+            hoverCut = Busy || overPanel || hover != null || hoverRing >= 0 ? NoCut : PickCut(mouse);
+            if (!Busy && Input.GetMouseButtonDown(0) && !overPanel)
             {
-                grabbed = hover != null || HoverAxis(mouse) >= 0;
-                if (!PressGimbal(mouse)) Press(mouse);
+                if (adding) PickPart();
+                else if (hoverCut != NoCut || hoverRing >= 0)
+                {
+                    grabbed = true;
+                    if (hoverRing >= 0) PressRing(mouse); else PressCut(mouse);
+                }
+                else if (HandlesShown)
+                {
+                    grabbed = hover != null || HoverAxis(mouse) >= 0;
+                    if (!PressGimbal(mouse)) Press(mouse);
+                }
             }
             // KSP picks parts up when the button is let go, so the click stays ours until just after that.
             if (grabbed)
@@ -236,7 +259,17 @@ namespace ProceduralShapes
             }
             else if (guard > 0) guard--;
             if (guard > 0) Mouse.Left.ClearMouseState();
-            if (dragAxis >= 0)
+            if (ring >= 0)
+            {
+                if (Input.GetMouseButton(0)) DragRing(mouse);
+                else ring = -1;
+            }
+            else if (cutArrow >= 0)
+            {
+                if (Input.GetMouseButton(0)) DragCut();
+                else cutArrow = -1;
+            }
+            else if (dragAxis >= 0)
             {
                 if (Input.GetMouseButton(0)) DragGimbal(mouse);
                 else dragAxis = -1;
@@ -247,12 +280,12 @@ namespace ProceduralShapes
                 else Release(drag.Value);
             }
             // Also lock while hovering, so the click does not pick the part up.
-            if (Busy || overPanel || guard > 0 || hover != null || HoverAxis(mouse) >= 0)
+            if (Busy || overPanel || guard > 0 || adding || hover != null || hoverRing >= 0 || hoverCut != NoCut || HoverAxis(mouse) >= 0)
                 InputLockManager.SetControlLock(ControlTypes.EDITOR_LOCK, Lock);
             else InputLockManager.RemoveControlLock(Lock);
             if (changed) { changed = false; tank.ShapeChanged(); }
             // One undo step per finished change (a whole drag or slider movement).
-            if (!Busy && !Input.GetMouseButton(0) && history.Record(tank.Shape.Serialize()))
+            if (!Busy && !Input.GetMouseButton(0) && history.Record(tank.Main.State))
                 EditorLogic.fetch.SetBackup();
         }
 
@@ -260,11 +293,11 @@ namespace ProceduralShapes
 
         bool overPanel, pressedInPanel;
         GameObject blocker;            // an invisible UI rectangle under the panel: stops KSP's own menus and buttons
-        RectTransform blockerRect;
+        RectTransform blockerRect, cutBlockerRect;
 
         void TrackPanel(Vector2 mouse)
         {
-            bool inside = tank != null && window.Contains(mouse), held = false;
+            bool inside = tank != null && (window.Contains(mouse) || cutsOpen && cutWindow.Contains(mouse)), held = false;
             for (int button = 0; button < 3; button++)
             {
                 if (Input.GetMouseButtonDown(button)) pressedInPanel = inside;
@@ -291,15 +324,28 @@ namespace ProceduralShapes
                 var canvas = blocker.GetComponent<Canvas>();
                 canvas.renderMode = RenderMode.ScreenSpaceOverlay;
                 canvas.sortingOrder = 30000;
-                var area = new GameObject("area", typeof(RectTransform), typeof(UnityEngine.UI.Image));
-                area.transform.SetParent(blocker.transform, false);
-                area.GetComponent<UnityEngine.UI.Image>().color = Color.clear;
-                blockerRect = area.GetComponent<RectTransform>();
-                blockerRect.anchorMin = blockerRect.anchorMax = blockerRect.pivot = new Vector2(0, 1);
+                blockerRect = BlockerArea();
+                cutBlockerRect = BlockerArea();
             }
             blocker.SetActive(tank != null);
-            blockerRect.anchoredPosition = new Vector2(window.x, -window.y);
-            blockerRect.sizeDelta = new Vector2(window.width, window.height);
+            Cover(blockerRect, window);
+            Cover(cutBlockerRect, cutsOpen ? cutWindow : new Rect(0, 0, 0, 0));
+        }
+
+        RectTransform BlockerArea()
+        {
+            var area = new GameObject("area", typeof(RectTransform), typeof(UnityEngine.UI.Image));
+            area.transform.SetParent(blocker.transform, false);
+            area.GetComponent<UnityEngine.UI.Image>().color = Color.clear;
+            var rect = area.GetComponent<RectTransform>();
+            rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0, 1);
+            return rect;
+        }
+
+        static void Cover(RectTransform area, Rect rect)
+        {
+            area.anchoredPosition = new Vector2(rect.x, -rect.y);
+            area.sizeDelta = new Vector2(rect.width, rect.height);
         }
 
         // Career games: keep the shape within the size that can be built so far.
@@ -308,10 +354,10 @@ namespace ProceduralShapes
             if (s.Length > tank.LengthLimit && s.Length > before.Length)
             {
                 s.Length = Math.Max(before.Length, tank.LengthLimit);
-                if (CareerLimits.Length < tank.maxLength) Say(CareerLimits.Message("Length", CareerLimits.Length));
+                if (CareerLimits.Length < tank.MaxLength) Say(CareerLimits.Message("Length", CareerLimits.Length));
             }
-            if (CareerLimits.Diameter == double.MaxValue) return s;
-            Shape fitted = s.FitWidth(before, CareerLimits.Diameter);
+            if (tank.WidthLimit == double.MaxValue) return s;
+            Shape fitted = s.FitWidth(before, tank.WidthLimit);
             if (fitted != s) { Say(CareerLimits.Message("Width", CareerLimits.Diameter)); text.Clear(); }
             return fitted;
         }
@@ -319,7 +365,7 @@ namespace ProceduralShapes
         Shape Saved()
         {
             Shape s;
-            return Shape.TryParse(tank.shapeData, out s) ? s : tank.Shape;
+            return Shape.TryParse(tank.SavedShape, out s) ? s : tank.Shape;
         }
 
         void Use(Shape s)
@@ -328,19 +374,32 @@ namespace ProceduralShapes
             string result = s.Serialize();
             if (result == tank.Shape.Serialize()) return;
             tank.Shape = s;
-            tank.shapeData = result;
+            tank.SavedShape = result;
             changed = true;
         }
 
-        void Commit() { tank.Shape = Limited(Saved(), tank.Shape); tank.shapeData = tank.Shape.Serialize(); changed = true; }
+        void Commit() { tank.Shape = Limited(Saved(), tank.Shape); tank.SavedShape = tank.Shape.Serialize(); changed = true; }
+
+        // Undo and redo: the part with all its cutting parts.
+        void LoadState(string state)
+        {
+            ModuleShapedTank main = tank.Main;
+            int index = cutIndex;
+            tank = main;
+            main.State = state;
+            Load(main.SavedShape);
+            SelectCut(Math.Min(index, main.Cuts.Count - 1));
+            changed = false;
+            main.ShapeChanged();
+        }
 
         void Load(string data)
         {
             Shape s;
             if (!Shape.TryParse(data, out s)) return;
-            s.Length = Math.Max(tank.minLength, Math.Min(tank.maxLength, s.Length));
+            s.Length = Math.Max(tank.MinLength, Math.Min(tank.MaxLength, s.Length));
             tank.Shape = s = Limited(Saved(), s);
-            tank.shapeData = s.Serialize();
+            tank.SavedShape = s.Serialize();
             Prune(s);
             text.Clear();
             changed = true;
@@ -360,11 +419,13 @@ namespace ProceduralShapes
         Vector3 AxisWorld(int axis) => tank.ModelRoot.TransformDirection(LocalAxis(axis));
         static double Component(V3 v, int axis) => axis == 0 ? v.x : axis == 1 ? v.y : v.z;
 
+        Vector3 EndDirection(int e, V3 v) => tank.ModelRoot.TransformDirection(ModuleShapedTank.U(v));
+
         // The centre's handle stands out from the end face, so it can be picked with all points on it.
         Vector3 CenterTip(int e)
         {
             Vector3 root = tank.ToWorld(tank.Shape.Center(e));
-            return root + tank.ModelRoot.TransformDirection(Vector3.up) * ((e == 1 ? 1 : -1) * ArmLength(root) * 0.6f);
+            return root + EndDirection(e, tank.Shape.Up(e)) * ((e == 1 ? 1 : -1) * ArmLength(root) * 0.6f);
         }
 
         // Where the gimbal sits, in world space.
@@ -376,7 +437,7 @@ namespace ProceduralShapes
             if (gimbalKind == Kind.Flare) return tank.ToWorld(s.FlareTip(end, node));
             // For a point, stand a little off it (outwards), clear of its handles.
             Vector3 point = tank.ToWorld(s.NodePos(end, node));
-            V3 away = s.Dir(node) + new V3(0, end == 1 ? 1 : -1, 0);
+            V3 away = s.DirAt(end, node) + s.Up(end) * (end == 1 ? 1 : -1);
             return point + tank.ModelRoot.TransformDirection(ModuleShapedTank.U(away)) * (ArmLength(point) * 0.25f);
         }
 
@@ -391,7 +452,7 @@ namespace ProceduralShapes
             {
                 if (axis == 1) return end == 1 ? 1 : -1;       // the side handle points into the part
                 along = Component(point - s.Center(end), axis);
-                if (Math.Abs(along) < 0.05) along = Component(s.Dir(node), axis);
+                if (Math.Abs(along) < 0.05) along = Component(s.DirAt(end, node), axis);
                 if (Math.Abs(along) < 0.05)
                     along = -Component(s.RingTip(end, node, false) + s.RingTip(end, node, true) - point - point, axis);
             }
@@ -399,7 +460,7 @@ namespace ProceduralShapes
             {
                 V3 tip = gimbalKind == Kind.Flare ? s.FlareTip(end, node) : s.RingTip(end, node, gimbalKind == Kind.Out);
                 along = Component(tip - point, axis);
-                if (Math.Abs(along) < 0.02) along = Component(s.Dir(node), axis);
+                if (Math.Abs(along) < 0.02) along = Component(s.DirAt(end, node), axis);
             }
             return along < -1e-6 ? -1 : 1;
         }
@@ -408,8 +469,8 @@ namespace ProceduralShapes
         bool HasAxis(int axis)
         {
             if (selection.Count == 0 && gimbalKind != Kind.Center) return false;
-            if (gimbalKind == Kind.In || gimbalKind == Kind.Out) return axis != 1;
-            if (gimbalKind == Kind.Flare) return axis == 1 || Math.Abs(Component(tank.Shape.Dir(node), axis)) > 0.1;
+            if (gimbalKind == Kind.In || gimbalKind == Kind.Out) return axis != 1 || tank.Shape.Rotated;
+            if (gimbalKind == Kind.Flare) return axis == 1 || Math.Abs(Component(tank.Shape.DirAt(end, node), axis)) > 0.1;
             return true;
         }
 
@@ -485,7 +546,7 @@ namespace ProceduralShapes
             bool lengthwise = dragAxis == 1 && (gimbalKind == Kind.Node || gimbalKind == Kind.Center);
             if (lengthwise)
                 // Ends stay centred on the part, so twice the movement keeps the dragged end under the mouse.
-                s.Length = Snap(Math.Max(tank.minLength, Math.Min(tank.maxLength, s.Length + 2 * move * (end == 1 ? 1 : -1))));
+                s.Length = Snap(Math.Max(tank.MinLength, Math.Min(tank.MaxLength, s.Length + 2 * move * (end == 1 ? 1 : -1))));
             else
             {
                 V3 delta = dragAxis == 0 ? new V3(move, 0, 0) : dragAxis == 1 ? new V3(0, move, 0) : new V3(0, 0, move);
@@ -516,7 +577,7 @@ namespace ProceduralShapes
 
         // ---- dragging dots ----
 
-        bool HandlesShown => !hidden && Settings.Opacity > 0;
+        bool HandlesShown => !hidden && Settings.Opacity > 0 && !adding && (!cutsOpen || cutIndex < 0 || cutTool == CutTool.Shape);
 
         // Which nodes and handles are on screen. To keep the view calm, only the point being edited
         // shows its handles, unless asked for all, and a drag shows only what it moves.
@@ -524,6 +585,7 @@ namespace ProceduralShapes
         {
             handles.Clear();
             if (!HandlesShown) return;         // nothing to click by accident either
+            if (ring >= 0) return;             // only the end's outline is of interest then
             Shape s = tank.Shape;
             HashSet<int> moving = Busy ? new HashSet<int>(Ids(Targets(linkEnds))) : null;
             Kind grabbed = drag != null ? drag.Value.kind : gimbalKind;
@@ -534,7 +596,7 @@ namespace ProceduralShapes
                     Vector3 tip = CenterTip(e);
                     if (Cam.WorldToScreenPoint(tip).z > 0)
                         handles.Add(new Handle { kind = Kind.Center, end = e, world = tip, screen = ToScreen(tip),
-                            root = ToScreen(tank.ToWorld(s.Center(e))), normal = tank.ModelRoot.TransformDirection(Vector3.up) });
+                            root = ToScreen(tank.ToWorld(s.Center(e))), normal = EndDirection(e, s.Up(e)) });
                 }
                 for (int n = 0; n < s.Count; n++)
                 {
@@ -560,7 +622,7 @@ namespace ProceduralShapes
             Transform model = tank.ModelRoot;
             Vector3 point = tank.ToWorld(s.NodePos(e, n));
             Vector3 world = kind == Kind.Node ? point : tank.ToWorld(kind == Kind.Flare ? s.FlareTip(e, n) : s.RingTip(e, n, kind == Kind.Out));
-            V3 plane = kind == Kind.Flare ? s.Tangent(n) : new V3(0, 1, 0);
+            V3 plane = kind == Kind.Flare ? s.TangentAt(e, n) : s.Up(e);
             Vector3 normal = model.TransformDirection(ModuleShapedTank.U(plane)).normalized;
             // Handles whose working plane is seen edge-on are hard to drag, so they are hidden from
             // this angle, unless asked for all. The one being dragged stays.
@@ -570,7 +632,7 @@ namespace ProceduralShapes
             if (kind != Kind.Node && Vector2.Distance(root, screen) < 18)
             {
                 // Very short, or far away: draw it clear of its point, so it can always be grabbed.
-                V3 along = kind == Kind.Flare ? new V3(0, e == 0 ? 1 : -1, 0) : s.Tangent(n) * (kind == Kind.Out ? 1 : -1);
+                V3 along = kind == Kind.Flare ? s.Up(e) * (e == 0 ? 1 : -1) : s.TangentAt(e, n) * (kind == Kind.Out ? 1 : -1);
                 Vector2 ahead = ToScreen(point + model.TransformDirection(ModuleShapedTank.U(along)) * (ArmLength(point) * 0.3f));
                 Vector2 way = Vector2.Distance(root, screen) > 2 ? screen : ahead;
                 float length = Vector2.Distance(root, way);
@@ -578,8 +640,8 @@ namespace ProceduralShapes
             }
             // Can the camera see the wall or the end face at this point?
             Vector3 view = (point - cam.transform.position).normalized;
-            bool far = Vector3.Dot(model.TransformDirection(ModuleShapedTank.U(s.Dir(n))), view) > 0.1f
-                    && Vector3.Dot(model.TransformDirection(Vector3.up) * (e == 1 ? 1 : -1), view) > 0;
+            bool far = Vector3.Dot(EndDirection(e, s.DirAt(e, n)), view) > 0.1f
+                    && Vector3.Dot(EndDirection(e, s.Up(e)) * (e == 1 ? 1 : -1), view) > 0;
             bool selected = selection.Contains(Shape.Id(e, n));
             handles.Add(new Handle { kind = kind, end = e, node = n, world = world, normal = normal, screen = screen, root = root, far = far && !selected });
         }
@@ -677,7 +739,12 @@ namespace ProceduralShapes
         {
             TrackFocus();
             if (tank == null) return;
-            if (Event.current.type == EventType.Repaint && HandlesShown) DrawOverlay();
+            if (Event.current.type == EventType.Repaint)
+            {
+                if (HandlesShown) DrawOverlay();
+                DrawCuts();
+                DrawRings();
+            }
             DrawPanel();
         }
 
@@ -699,9 +766,9 @@ namespace ProceduralShapes
             double reach = 0.3;
             for (int n = 0; n < s.Count; n++) reach = Math.Max(reach, 1.4 * Math.Abs(s.Nodes[end, n][Param.Radius]));
             if (symmetry.MirrorsX)
-                Line(ToScreen(tank.ToWorld(s.Center(end) + new V3(0, 0, -reach))), ToScreen(tank.ToWorld(s.Center(end) + new V3(0, 0, reach))), Color.cyan, 1.5f, 0.5f);
+                Line(ToScreen(tank.ToWorld(s.Center(end) + s.Frame(end).z * -reach)), ToScreen(tank.ToWorld(s.Center(end) + s.Frame(end).z * reach)), Color.cyan, 1.5f, 0.5f);
             if (symmetry.MirrorsZ)
-                Line(ToScreen(tank.ToWorld(s.Center(end) + new V3(-reach, 0, 0))), ToScreen(tank.ToWorld(s.Center(end) + new V3(reach, 0, 0))), Color.cyan, 1.5f, 0.5f);
+                Line(ToScreen(tank.ToWorld(s.Center(end) + s.Frame(end).x * -reach)), ToScreen(tank.ToWorld(s.Center(end) + s.Frame(end).x * reach)), Color.cyan, 1.5f, 0.5f);
 
             // A look at the handles a point would get when clicked.
             if (hover != null && hover.Value.kind == Kind.Node)
@@ -774,19 +841,28 @@ namespace ProceduralShapes
                 Vector2 a, b;
                 if (dragAxis >= 0 && axis != dragAxis || !Arrow(axis, out a, out b)) continue;
                 Color c = axis == dragAxis ? Color.yellow : axis == 0 ? Color.red : axis == 1 ? Color.green : new Color(0.2f, 0.4f, 1);
-                Line(a, b, c, 4);
-                // Arrow head.
-                float length = Vector2.Distance(a, b), x = (b.x - a.x) / length, y = (b.y - a.y) / length;
-                Line(b, new Vector2(b.x - 14 * x - 7 * y, b.y - 14 * y + 7 * x), c, 4);
-                Line(b, new Vector2(b.x - 14 * x + 7 * y, b.y - 14 * y - 7 * x), c, 4);
+                ArrowLine(a, b, c);
             }
+        }
+
+        static void ArrowLine(Vector2 a, Vector2 b, Color c)
+        {
+            Line(a, b, c, 4);
+            float length = Vector2.Distance(a, b);
+            if (length < 10) return;                       // pointing at the camera
+            float x = (b.x - a.x) / length, y = (b.y - a.y) / length;
+            Line(b, new Vector2(b.x - 14 * x - 7 * y, b.y - 14 * y + 7 * x), c, 4);
+            Line(b, new Vector2(b.x - 14 * x + 7 * y, b.y - 14 * y - 7 * x), c, 4);
         }
 
         // Beside the mouse: what is under it, or the values being dragged.
         void DrawLabel(Shape s)
         {
             string label = "";
-            if (Busy)
+            if (ring >= 0)
+                label = (ring == 1 ? "Twist " + Degrees(s.Twist[end])
+                    : "Tilt X " + Degrees(s.TiltX[end]) + "  Z " + Degrees(s.TiltZ[end])) + (Snapping ? "" : "\nCtrl: steps of 5\u00B0");
+            else if (Busy)
             {
                 Kind kind = drag != null ? drag.Value.kind : gimbalKind;
                 Node n = s.Nodes[end, node];
@@ -807,10 +883,16 @@ namespace ProceduralShapes
                 Handle h = hover.Value;
                 string where = h.end == 1 ? "top end" : "bottom end";
                 label = h.kind == Kind.Node ? "Point " + (h.node + 1) + ", " + where
-                    : h.kind == Kind.Center ? "Shift the whole " + where
+                    : h.kind == Kind.Center ? "Shift the whole " + where + "\nClick for the rings that turn it"
                     : h.kind == Kind.Flare ? "Side curve of point " + (h.node + 1)
                     : "Outline curve of point " + (h.node + 1);
             }
+            else if (hoverRing >= 0) label = hoverRing == 1 ? "Twist this end" : "Tilt this end";
+            MouseLabel(label);
+        }
+
+        void MouseLabel(string label)
+        {
             if (label.Length == 0 || tipStyle == null) return;
             Vector2 at = Event.current.mousePosition, size = tipStyle.CalcSize(new GUIContent(label));
             GUI.Label(new Rect(Mathf.Min(at.x + 18, Screen.width - size.x - 12), Mathf.Max(0, at.y - size.y - 14), size.x + 8, size.y + 4), label, tipStyle);

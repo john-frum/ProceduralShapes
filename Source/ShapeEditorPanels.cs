@@ -13,7 +13,7 @@ namespace ProceduralShapes
         const float FullWidth = 440, CompactWidth = 292;
         const string Control = "PPS_";          // prefix of our text boxes
         string tooltip = "", layout = "";
-        bool unfocus, typing, ownFocus, opacityChanged;
+        bool unfocus, typing, ownFocus, cutFocus, opacityChanged;
         // What the window's set of controls depends on. Fixed at each Layout event, because
         // IMGUI requires the same controls in the click or repaint event that follows.
         bool viewCompact, viewSingle, viewHollow, viewNeighbour, viewMessage;
@@ -26,8 +26,8 @@ namespace ProceduralShapes
 
         // ---- actions, shared by both tabs and the shortcuts ----
 
-        void Undo() { if (history.CanUndo) Load(history.Undo()); }
-        void Redo() { if (history.CanRedo) Load(history.Redo()); }
+        void Undo() { if (history.CanUndo) LoadState(history.Undo()); }
+        void Redo() { if (history.CanRedo) LoadState(history.Redo()); }
         void CopyShape() { clipboard = tank.Shape.Serialize(); Say("Shape copied"); }
         void PasteShape() { if (clipboard != null) Load(clipboard); }
         void ToggleGimbal() { Settings.Gimbal = !Settings.Gimbal; Settings.Save(); }
@@ -35,7 +35,7 @@ namespace ProceduralShapes
         void ToggleHidden() { hidden = !hidden; }
         void ToggleRightClick() { Settings.OpenOnRightClick = !Settings.OpenOnRightClick; Settings.Save(); }
         void SwitchTab() { Settings.Compact = !Settings.Compact; Settings.Save(); tooltip = ""; }
-        void CloseEditor() { tank = null; openId = 0; tooltip = ""; hidden = false; }
+        void CloseEditor() { CloseCuts(); tank = null; openId = 0; tooltip = ""; hidden = false; }
 
         void SetEnd(int newEnd)
         {
@@ -188,12 +188,12 @@ namespace ProceduralShapes
             Shape s = tank.Shape;
             var list = new List<Field>
             {
-                F("Length", "length", s.Length, tank.minLength, Math.Min(10, tank.LengthLimit), v =>
+                F("Length", "length", s.Length, tank.MinLength, Math.Min(10, tank.LengthLimit), v =>
                 {
-                    s.Length = Math.Max(tank.minLength, Math.Min(tank.maxLength, v));
+                    s.Length = Math.Max(tank.MinLength, Math.Min(tank.MaxLength, v));
                     Commit();
                 }),
-                F("Diameter", "diameter", s.Nodes[end, node][Param.Radius] * 2, 0, Math.Min(10, CareerLimits.Diameter), SetDiameter)
+                F("Diameter", "diameter", s.Nodes[end, node][Param.Radius] * 2, 0, Math.Min(10, tank.WidthLimit), SetDiameter)
             };
             if (viewHollow)
                 list.Add(F("Wall thickness", "wall", s.Wall[end], 0.01, 1, v =>
@@ -240,6 +240,25 @@ namespace ProceduralShapes
             F("Offset X", "offset-x", tank.Shape.OffX[end], -3, 3, v => { tank.Shape.OffX[end] = v; Commit(); }),
             F("Offset Z", "offset-z", tank.Shape.OffZ[end], -3, 3, v => { tank.Shape.OffZ[end] = v; Commit(); })
         };
+
+        List<Field> TurnFields() => new List<Field>
+        {
+            F("Tilt X", "tilt-x", tank.Shape.TiltX[end], -Shape.MaxTilt, Shape.MaxTilt, v => { tank.Shape.SetTilt(end, v, tank.Shape.TiltZ[end]); Commit(); }),
+            F("Tilt Z", "tilt-z", tank.Shape.TiltZ[end], -Shape.MaxTilt, Shape.MaxTilt, v => { tank.Shape.SetTilt(end, tank.Shape.TiltX[end], v); Commit(); }),
+            F("Twist", "twist", tank.Shape.Twist[end], -180, 180, v => { tank.Shape.Twist[end] = Math.Max(-Shape.MaxTwist, Math.Min(Shape.MaxTwist, v)); Commit(); })
+        };
+
+        // Back in the middle and level.
+        void LevelEnd()
+        {
+            Shape s = tank.Shape;
+            s.OffX[end] = s.OffZ[end] = s.TiltX[end] = s.TiltZ[end] = s.Twist[end] = 0;
+            text.Clear();
+            Commit();
+        }
+
+        string CutsLabel => cutsOpen ? "Close cut panel" : tank.Main.Cuts.Count == 0 ? "Cut panel" : "Cut panel (" + tank.Main.Cuts.Count + ")";
+        const string CutsTip = "Cut holes into this part, using other parts";
 
         // Amount a [<] or [>] button adds, depending on the key held.
         static double Step()
@@ -381,7 +400,11 @@ namespace ProceduralShapes
             if (GUILayout.Button("Close")) CloseEditor();
             GUILayout.EndHorizontal();
             if (tank == null) return;
+            GUILayout.BeginHorizontal();
             GUILayout.Label(summary);
+            bool cuts = GUILayout.Button(new GUIContent(CutsLabel, CutsTip), GUILayout.Width(115));
+            GUILayout.EndHorizontal();
+            if (cuts) { ToggleCuts(); return; }
 
             if (Section("view", "View"))
             {
@@ -453,7 +476,13 @@ namespace ProceduralShapes
                     if (GUILayout.Button("Both")) Match(true, true);
                     GUILayout.EndHorizontal();
                 }
+            }
+
+            if (Section("turn", "Position and rotation: " + (end == 0 ? "bottom end" : "top end")))
+            {
                 foreach (Field f in OffsetFields()) Row(f, false);
+                foreach (Field f in TurnFields()) Row(f, false);
+                if (GUILayout.Button(new GUIContent(end == 0 ? "Straighten the bottom end up" : "Straighten the top end up", "Offset, tilt and twist of this end back to 0"))) LevelEnd();
             }
 
             if (Section("points", "Points: " + selection.Count + " selected"))
@@ -537,8 +566,10 @@ namespace ProceduralShapes
             GUILayout.Space(8);
             if (Icon("reset", "Reset to a plain cylinder")) ResetShape();
             GUILayout.FlexibleSpace();
+            bool cuts = Icon("cut", CutsTip + Settings.Hint("cutPanel"), cutsOpen);
             if (Icon("close", "Close" + Settings.Hint("open"))) CloseEditor();
             GUILayout.EndHorizontal();
+            if (cuts) { ToggleCuts(); return; }
             if (tank == null) return;
             GUILayout.Label(summary, smallLabel);
 
@@ -610,7 +641,15 @@ namespace ProceduralShapes
                 if (Icon("straight", "Straight sides")) Straighten();
                 if (Icon("nose", end == 0 ? "Nose cone on the bottom end" : "Nose cone on the top end")) NoseCone();
                 GUILayout.EndHorizontal();
+            }
+
+            if (Section("turn", "Position and rotation: " + (end == 0 ? "bottom" : "top")))
+            {
                 foreach (Field f in OffsetFields()) Row(f, true);
+                foreach (Field f in TurnFields()) Row(f, true);
+                GUILayout.BeginHorizontal();
+                if (Icon("level", "Offset, tilt and twist of this end back to 0")) LevelEnd();
+                GUILayout.EndHorizontal();
             }
 
             if (Section("points", "Points: " + selection.Count + " selected"))
@@ -650,7 +689,7 @@ namespace ProceduralShapes
             if (tab != (Settings.Compact ? 1 : 0)) SwitchTab();
             if (viewCompact) CompactPanel();
             else FullPanel();
-            if (viewMessage) GUILayout.Label(message);
+            if (viewMessage && !viewCuts) GUILayout.Label(message);
             if (Event.current.type == EventType.Repaint)
             {
                 tooltip = GUI.tooltip;
@@ -683,7 +722,7 @@ namespace ProceduralShapes
                 viewCount = tank.Shape.Count;
                 // A GUILayout window never shrinks by itself, so reset its size when the content changes.
                 string now = string.Join(",", new[] { viewCompact.ToString(), viewSingle.ToString(), viewHollow.ToString(),
-                    viewNeighbour.ToString(), viewMessage.ToString(), viewMode.ToString(), viewCount.ToString(), viewFolded, message });
+                    viewNeighbour.ToString(), (viewMessage && !cutsOpen).ToString(), cutIndex.ToString(), viewMode.ToString(), viewCount.ToString(), viewFolded, message });
                 if (now != layout)
                 {
                     layout = now;
@@ -692,7 +731,11 @@ namespace ProceduralShapes
                     window.height = 10;
                 }
             }
-            window = GUILayout.Window(GetInstanceID(), window, DrawWindow, "Procedural shape", HighLogic.Skin.window);
+            string title = cutIndex >= 0 ? "Procedural shape: cut " + (cutIndex + 1) : "Procedural shape";
+            window = GUILayout.Window(GetInstanceID(), window, DrawWindow, title, HighLogic.Skin.window);
+            if (tank == null) return;
+            DrawCutPanel();
+            if (cutsOpen && cutTooltip.Length > 0) tooltip = cutTooltip;
             // Part of the title bar always stays within reach.
             window.x = Mathf.Clamp(window.x, 60 - window.width, Screen.width - 60);
             window.y = Mathf.Clamp(window.y, 0, Screen.height - 40);
@@ -726,7 +769,7 @@ namespace ProceduralShapes
         // Called from OnGUI: only there can the state of IMGUI text boxes be read and changed.
         void TrackFocus()
         {
-            if (ownFocus && (unfocus || tank == null)) { GUIUtility.keyboardControl = 0; ownFocus = false; }
+            if ((ownFocus || cutFocus) && (unfocus || tank == null)) { GUIUtility.keyboardControl = 0; ownFocus = cutFocus = false; }
             unfocus = false;
             typing = GUIUtility.keyboardControl != 0;
         }
@@ -736,7 +779,7 @@ namespace ProceduralShapes
         {
             Part hovered = overPanel ? null : Mouse.HoveredPart;
             ModuleShapedTank under = hovered == null ? null : hovered.FindModuleImplementing<ModuleShapedTank>();
-            if (under != null && under != tank && under.Shape != null) Open(under);
+            if (under != null && (tank == null || under != tank.Main) && under.Shape != null) Open(under);
             else if (tank != null) CloseEditor();
         }
 
@@ -757,6 +800,8 @@ namespace ProceduralShapes
 
             if (Pressed("open")) OpenOrClose();
             else if (tank == null || Busy) return;
+            else if (Pressed("cutPanel")) ToggleCuts();
+            else if (adding) return;
             else if (Pressed("tab")) SwitchTab();
             else if (Pressed("gimbal")) ToggleGimbal();
             else if (Pressed("showAll")) ToggleShowAll();

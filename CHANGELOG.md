@@ -1,5 +1,19 @@
 # Changelog
 
+## Next version (1.2.0)
+**Turning the ends**
+- Each end can lean towards X or Z and twist around the part's axis, with sliders or with rings in the 3D view.
+  The side walls bend along, and parts stacked on a leaning end lean with it.
+
+**Cutting parts**
+- New cut panel (key J). Cutting parts take holes out of a part. Pick parts of the craft, or let it make a new one.
+- They have the same shape editor as any part, and can be moved and turned with arrows, rings or numbers.
+- Mirrored copies, copies in a row and copies in a circle. The copies follow the original until you make them separate.
+- The holes are only for show. Mass, fuel, price, drag and collisions stay those of the part without holes.
+
+Craft that use turned ends or cutting parts need this version. In 1.1.0 a part with turned ends falls back to a plain
+cylinder, and holes are not shown.
+
 ## 1.1.0 (2026-12-30)
 **Editor**
 - Calmer view: only the point you are editing shows its handles. Every kind of handle has its own shape and colour,

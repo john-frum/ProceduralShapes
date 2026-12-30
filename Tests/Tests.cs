@@ -11,8 +11,182 @@ class Tests
     static double Vol(Shape s) => MeshData.Build(s).Volume;
     static int[] Ids(params int[] x) => x;
 
+    static Shape Odd(int count, bool offsets = true)
+    {
+        var s = new Shape(1.4, 2.5); s.SetNodeCount(count);
+        var r = new Random(count);
+        for (int e = 0; e < 2; e++)
+        {
+            for (int n = 0; n < count; n++)
+            {
+                s.Nodes[e, n][Param.Radius] += r.NextDouble() * 0.2; s.Nodes[e, n][Param.Slide] = r.NextDouble() * 0.1;
+                s.Nodes[e, n][Param.OutAngle] = s.Nodes[e, n][Param.InAngle] = r.NextDouble() * 10; s.Nodes[e, n][Param.Flare] = r.NextDouble() * 10;
+            }
+            if (offsets) { s.OffX[e] = r.NextDouble() * 0.2; s.OffZ[e] = r.NextDouble() * 0.2; }
+        }
+        return s;
+    }
+
+    // Do both shapes fill the same space, one seen through map? Compared by their outlines, whichever way round.
+    static double Gap(Shape a, Shape b, Func<V3, V3> map)
+    {
+        double worst = 0;
+        for (int i = 0; i <= 4; i++)
+        {
+            V3[] x = a.Ring(i / 4.0, 12), y = b.Ring(i / 4.0, 12), z = b.Ring(1 - i / 4.0, 12);
+            foreach (V3 v in x)
+            {
+                V3 p = map(v); double best = 1e9;
+                foreach (V3 u in y) best = Math.Min(best, (u - p).Length);
+                foreach (V3 u in z) best = Math.Min(best, (u - p).Length);
+                worst = Math.Max(worst, best);
+            }
+        }
+        return worst;
+    }
+
+    static double Leak;
+    // Volume of a cut part. Leak says how far the surface is from being closed.
+    static double CutVolume(Shape s, params CutPart[] cuts)
+    {
+        Solid body = null;
+        MeshData plain = MeshData.Build(s);
+        MeshCut c = CutPart.Cut(plain, ref body, new List<CutPart>(cuts));
+        if (c == null) return plain.Volume;
+        double v = 0; var flux = new V3(0, 0, 0);
+        foreach (var list in new[] { c.Sides, c.Ends })
+            for (int i = 0; i < list.Count; i += 3)
+            {
+                V3 a = c.Vertices[list[i]], b = c.Vertices[list[i + 1]], d = c.Vertices[list[i + 2]];
+                v += V3.Dot(a, V3.Cross(b, d)) / 6; flux += V3.Cross(b - a, d - a) * 0.5;
+            }
+        Leak = flux.Length;
+        return v;
+    }
+
+    static void Cutting()
+    {
+        var s = new Shape(1.25, 2); double full = Vol(s), r = 0.25;
+        Check(Near(full - CutVolume(s, new CutPart { Shape = new Shape(0.5, 2) }), Math.PI * r * r * 2, 0.02) && Leak < 1e-9, "a hole as long as the part goes right through it");
+        double cross = full - CutVolume(s, new CutPart { Shape = new Shape(0.5, 2), TurnZ = 90 });
+        Check(cross > Math.PI * r * r * 1.1 && cross < Math.PI * r * r * 1.25 && Leak < 1e-9, "a hole across");
+        Check(CutVolume(s, new CutPart { Shape = new Shape(1.25, 2) }) < 0.01, "cutting a part with itself leaves nothing");
+        Check(CutVolume(s, new CutPart { Position = new V3(5, 0, 0) }) == full && CutVolume(s, new CutPart { On = false }) == full, "a cut that misses or is off changes nothing");
+        double pocket = full - CutVolume(s, new CutPart { Shape = new Shape(0.4, 0.4) });
+        Check(Near(pocket, Math.PI * 0.04 * 0.4, 0.02) && Leak < 1e-9, "a cut inside the part makes a cavity");
+        double two = full - CutVolume(s, new CutPart { Shape = new Shape(0.4, 3), TurnZ = 90, Position = new V3(0, 0.1, 0) }, new CutPart { Shape = new Shape(0.4, 3), TurnZ = 90, Position = new V3(0, -0.1, 0) });
+        double one = full - CutVolume(s, new CutPart { Shape = new Shape(0.4, 3), TurnZ = 90 });
+        Check(two > one * 1.3 && two < one * 2 - 0.01 && Leak < 1e-9, "overlapping cuts are not counted twice");
+        var hollow = new Shape(1.25, 2) { Hollow = true };
+        double window = Vol(hollow) - CutVolume(hollow, new CutPart { Shape = new Shape(0.5, 1), TurnZ = 90, Position = new V3(0.6, 0, 0) });
+        Check(window > 0.018 && window < 0.026 && Leak < 1e-9, "a window in a hollow part takes only wall " + window);
+
+        // Copies.
+        var hole = new CutPart { Shape = new Shape(0.2, 0.5), TurnZ = 90, Position = new V3(0.625, 0, 0) };
+        double bite = full - CutVolume(s, hole);
+        hole.MirrorX = true; Check(hole.Placements().Count == 2 && Near(full - CutVolume(s, hole), 2 * bite, 0.02) && Leak < 1e-9, "mirrored across X");
+        hole.MirrorZ = true; Check(hole.Placements().Count == 2, "a mirror image that lands on the original is left out");
+        hole.MirrorX = hole.MirrorZ = false; hole.Circle = 12; hole.Row = 3; hole.Step = new V3(0, 0.3, 0);
+        Check(hole.Placements().Count == 36 && Near(full - CutVolume(s, hole), 36 * bite, 0.06) && Leak < 1e-9, "3 in a row, 12 around");
+        hole.Spread = 90; Check(hole.Placements().Count == 36 && Same(hole.Placements()[33].Move, new V3(0, 0, -0.625)), "a quarter circle ends at 90 degrees");
+
+        var odd = new CutPart { Shape = Odd(6), Position = new V3(0.2, 0.3, 0.4), TurnX = 25, TurnY = -40, TurnZ = 130, Row = 2, Circle = 3, CircleAxis = 0, Spread = 100, MirrorY = true, Step = new V3(0.1, 0.2, -0.3) };
+        CutPart back; Check(CutPart.TryParse(odd.Serialize(), out back) && back.Serialize() == odd.Serialize() && CutPart.ParseAll(odd.Serialize() + "|junk|" + odd.Serialize()).Count == 2, "saved and read");
+        M3 turn = odd.Turn; back.Turn = turn; Check(Same(back.Turn.x, turn.x) || (back.Turn.x - turn.x).Length < 1e-5, "angles of a direction");
+        back.TurnX = 30; back.TurnY = 90; back.TurnZ = 20; turn = back.Turn; back.Turn = turn; Check((back.Turn.x - turn.x).Length + (back.Turn.z - turn.z).Length < 1e-4, "angles at the quarter turn");
+        var places = odd.Placements(); var parts = odd.Separate(); double gap = 0;
+        for (int i = 0; i < parts.Count; i++) gap = Math.Max(gap, Gap(odd.Shape, parts[i].Shape, v => { V3 p = places[i].Apply(v) - parts[i].Position; return parts[i].Turn.Inverse(p); }));
+        Check(parts.Count == 12 && gap < 1e-4, "separate copies stay where they were " + gap);
+        foreach (Func<V3, V3> map in new Func<V3, V3>[] { v => new V3(-v.x, v.y, v.z), v => new V3(v.x, -v.y, -v.z), v => new V3(v.z, v.y, v.x) })
+        {
+            var there = new List<Placement>(); var shapes = new List<Shape>(); foreach (CutPart c in odd.Transformed(map)) foreach (Placement p in c.Placements()) { there.Add(p); shapes.Add(c.Shape); }
+            double worst = 0;
+            foreach (Placement p in places)
+            {
+                double best = 1e9;
+                for (int i = 0; i < there.Count; i++) if ((there[i].Apply(shapes[i].Center(0) * 0.5 + shapes[i].Center(1) * 0.5) - map(p.Apply(odd.Shape.Center(0) * 0.5 + odd.Shape.Center(1) * 0.5))).Length < 1e-3)
+                    { Placement q = there[i]; best = Math.Min(best, Gap(odd.Shape, shapes[i], v => q.Turn.Inverse(map(p.Apply(v)) - q.Move))); }
+                worst = Math.Max(worst, best);
+            }
+            Check(there.Count == 12 && worst < 1e-3, "cuts of a symmetry counterpart " + worst);
+        }
+        // Any mix of shapes has to give a closed surface.
+        var random = new Random(5); double leak = 0;
+        for (int i = 0; i < 40; i++)
+        {
+            Shape body = Odd(4 + 2 * (i % 3)); if (i % 4 == 0) body.Hollow = true; body.SetTilt(1, i, -i / 2.0); body.Twist[1] = i * 3;
+            var cuts = new CutPart[1 + i % 3];
+            for (int k = 0; k < cuts.Length; k++) cuts[k] = new CutPart { Shape = Odd(4 + 2 * ((i + k) % 4)), Position = new V3(random.NextDouble() - 0.5, random.NextDouble() - 0.5, random.NextDouble() - 0.5), TurnX = random.Next(360), TurnY = random.Next(360), TurnZ = 45 * random.Next(8), Circle = 1 + i % 4 };
+            CutVolume(body, cuts); leak = Math.Max(leak, Leak);
+        }
+        Check(leak < 1e-6, "40 random cuts leave closed surfaces " + leak);
+    }
+
+    static void Rotation()
+    {
+        var s = new Shape(1, 3);
+        s.Twist[1] = 90;
+        Check(Near(Vol(s), Math.PI * 0.75, 0.01), "a twisted cylinder is still a cylinder");
+        s.ApplyProfile(0, Profile.Box); s.ApplyProfile(1, Profile.Box);
+        double box = Vol(s); s.Twist[1] = 0;
+        Check(Near(box, Vol(s), 0.01), "twisting a box keeps its volume");
+
+        s = new Shape(1, 3); s.SetTilt(1, 30, 0);
+        V3 up = s.Up(1);
+        Check(Near(up.x, 0.5, 1e-9) && Near(up.z, 0, 1e-9), "tilt X leans towards +X");
+        var ring = s.Ring(1, 8); double off = 0; foreach (V3 v in ring) off = Math.Max(off, Math.Abs(V3.Dot(v - s.Center(1), up)));
+        Check(off < 1e-9, "a tilted end stays flat");
+        Check(Vol(s) > 2.1 && Vol(s) < 2.6, "a bent cylinder has a sensible volume " + Vol(s));
+        for (int e = 0; e < 2; e++) for (int n = 0; n < 4; n++)
+        {
+            var odd = Odd(4); odd.SetTilt(e, 20, -35); odd.Twist[e] = 50; odd.SetTilt(1 - e, -10, 5);
+            var r = odd.Ring(e, 200); int k = n * 201;
+            if (!Same(r[k], odd.NodePos(e, n))) Check(false, "the end's points lie on the outline");
+            V3 want = (odd.RingTip(e, n, true) - odd.NodePos(e, n)).Normalized, got = (r[k + 1] - r[k]).Normalized;
+            if ((want - got).Length > 0.03) Check(false, "curve handles follow the turned end");
+        }
+        for (int count = 4; count <= 8; count += 2)
+        {
+            var o = Odd(count); o.SetTilt(0, 25, 10); o.SetTilt(1, -15, 30); o.Twist[0] = 20; o.Twist[1] = -70;
+            Shape back; Check(Shape.TryParse(o.Serialize(), out back) && back.Serialize() == o.Serialize() && Gap(o, back, v => v) < 1e-9, "a turned shape is saved and read, " + count);
+            foreach (Grip g in new[] { Grip.Node, Grip.OutHandle, Grip.Side })
+            {
+                var c = o.Copy(); foreach (Node nd in c.Nodes) nd.mode = HandleMode.Free;
+                V3 d = c.Frame(1).Apply(g == Grip.Side ? new V3(0, -0.05, 0) : new V3(0.05, 0, 0.03));
+                Func<V3> at = () => g == Grip.Node ? c.NodePos(1, 1) : g == Grip.Side ? c.FlareTip(1, 1) : c.RingTip(1, 1, true);
+                V3 from = at(); c.Move(g, c.Targets(Ids(17), 17, new SymmetrySetting(), false), d);
+                Check((at() - from - d).Length < (g == Grip.Side ? 0.03 : 1e-6), "a dragged " + g + " follows the mouse on a turned end " + (at() - from - d).Length.ToString("0.0000"));
+            }
+            Func<V3, V3> flip = v => new V3(-v.x, v.y, v.z);
+            Check(Gap(o, o.Transformed(flip), flip) < 1e-6, "mirrored counterpart of a turned shape " + Gap(o, o.Transformed(flip), flip));
+            Func<V3, V3> over = v => new V3(v.x, -v.y, -v.z);
+            Check(Gap(o, o.Transformed(over), over) < 1e-6, "upside-down counterpart of a turned shape " + Gap(o, o.Transformed(over), over));
+        }
+        var st = Odd(4, false); st.SetTilt(1, 20, 0); foreach (Node nd in st.Nodes) nd[Param.Slide] = 0; st.Straighten();
+        double bow = 0;
+        for (int i = 0; i <= 10; i++) { V3 a = st.NodePos(0, 0), b = st.NodePos(1, 0), p = st.Ring(i / 10.0, 1)[0]; bow = Math.Max(bow, V3.Cross(p - a, (b - a).Normalized).Length); }
+        Check(bow < 0.01, "straight sides with a tilted end, bow " + bow);
+        var count8 = Odd(4); count8.SetTilt(1, 30, 0); var was = count8.Copy(); count8.SetNodeCount(8);
+        Check(Gap(was, count8, v => v) < 0.06, "changing the point count keeps the tilt " + Gap(was, count8, v => v));
+
+        // A part stacked on a tilted, twisted end: it is turned with the end and matches it.
+        var low = Odd(4); low.SetTilt(1, 25, -10); low.Twist[1] = 15;
+        M3 f = low.Frame(1); var top = new Shape(1, 2);
+        Func<V3, V3> map = v => f.Inverse(v - low.Center(1)) + top.Center(0);
+        top.MatchSize(0, low, 1, map); top.MatchCurvature(0, low, 1, map);
+        double worst = 0; var ra = low.Ring(1, 32); var rb = top.Ring(0, 32);
+        for (int i = 0; i < ra.Length; i++) worst = Math.Max(worst, (map(ra[i]) - rb[i]).Length);
+        Check(worst < 1e-6, "matching a turned end " + worst);
+        low.RestoreSymmetry(MirrorPlane.X, 0); Func<V3, V3> mirror = v => new V3(-v.x, v.y, v.z);
+        Check(Gap(low, low, mirror) < 1e-6 && low.TiltZ[1] == -10, "restoring X symmetry levels only the lean across X");
+        var hollow = Odd(4); hollow.Hollow = true; hollow.SetTilt(1, 30, 10); hollow.Twist[1] = 30;
+        Check(Vol(hollow) > 0 && Vol(hollow) < Vol(Odd(4)), "a turned hollow part");
+    }
+
     static int Main()
     {
+        Rotation();
+        Cutting();
         var s = new Shape(2, 3);
         var m = MeshData.Build(s);
         Check(Near(m.Volume, Math.PI * 3, 0.005) && Near(m.Area, 8 * Math.PI, 0.005), "cylinder volume and area");

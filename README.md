@@ -1,7 +1,7 @@
 # ProceduralShapes
 
 Procedural tanks and other parts for Kerbal Space Program whose shape you edit in the VAB: move points, bend the
-sides, skew the ends or make them hollow.
+sides, skew, tilt and twist the ends, make them hollow or cut holes into them.
 
 ![An orange Bell X-1 in the KSP hangar](docs/images/bell-x-1.jpg)
 
@@ -47,7 +47,7 @@ These pictures are from version 1.0.0. The handles are calmer now, and the panel
    ```
 3. `cd Source` then `dotnet build -c Release`. This also copies the mod into `DeployRoot/GameData/ProceduralShapes`.
 
-Geometry tests: `mcs Source/ShapeGeometry.cs Tests/Tests.cs -out:t.exe && mono t.exe`
+Geometry tests: `mcs Source/ShapeGeometry.cs Source/CutPart.cs Source/MeshCut.cs Tests/Tests.cs -out:t.exe && mono t.exe`
 
 ## Using it
 Right-click a part, **Edit shape**. Drag the dots, or use the sliders and type a value + Enter.
@@ -73,8 +73,27 @@ Right-click a part, **Edit shape**. Drag the dots, or use the sliders and type a
   points never changes, so with fewer points than the other part the match can be slightly off.
 - Move gimbal: X and Z move points, Y changes the length.
 - Right-click the arrows beside a slider to step 0.5 (Shift 1, Ctrl 0.1, Alt 0.01). Left clicks do nothing there.
+- Turning an end: Tilt X, Tilt Z and Twist, or click the pink square and drag one of the three rings. The walls leave
+  a tilted end at a right angle, so the part bends; "Straight" makes them straight again. Parts stacked on the end
+  follow its tilt, but not its twist. Ctrl gives steps of 5 degrees.
 - Hollow: wall thickness per end. Fuel volume is the wall only.
 - Handle modes: Mirrored, Aligned (same direction, separate lengths), Broken (a sharp corner).
+
+## Cutting parts
+"Cut panel" in the main panel (or J) opens a second panel for holes in the part.
+1. Click "Add cutting parts", click the procedural shape tanks that should cut, and press Enter. They leave the craft
+   and become cutting parts, in the same place. Or press Enter right away for a new one.
+2. Select a cutting part in the list, or click its orange dot. The main panel now edits its shape.
+3. Place it with "Move" (arrows, or drag the dot) or "Turn" (rings). "Shape" shows its points and handles instead.
+
+- Mirror: the same cut on the other side of the part's middle. Copies in a row, and in a circle around an axis. They
+  can be combined, and follow the original; "Make the copies separate" ends that.
+- Cutting parts can be hollow, bent or pointed like any other. "Cut through" makes one long enough.
+- They are only visible while the cut panel is open, and are saved with the part they cut. Copies made with KSP
+  symmetry or Alt+click have the same holes.
+- The holes are only for show: mass, fuel, price, drag and collisions ignore them.
+- Parts with other parts attached, the first part of a craft, decouplers and other mods' parts cannot become cutting
+  parts. Undo in the panel does not bring back a part that became one; KSP's Ctrl+Z does, if it was attached.
 
 ## Stock career and science
 - Choose the contents in the part's right-click menu: liquid fuel and oxidizer, either one alone, monopropellant,
@@ -100,6 +119,8 @@ Right-click a part, **Edit shape**. Drag the dots, or use the sliders and type a
 - Colliders are convex slices, so dents are filled in for physics.
 - Recolouring needs Textures Unlimited: one colour for the sides, one for the ends.
   With Procedural Parts installed its texture sets are offered; without it, one plain metal set.
+- A strong tilt on a short part can make its walls cross. More length helps.
+- Hundreds of holes in one part make editing slower.
 - 4 to 16 points per end (even numbers).
 - Reducing the point count loses detail.
 - Nose cone puts the tip on the selected end. If the other end is already a point, the tip moves over.
@@ -112,6 +133,8 @@ Right-click a part, **Edit shape**. Drag the dots, or use the sliders and type a
 3. Stack attachments stay joined while resizing; save and reload keeps the shape.
 4. Tooling button and cost react to diameter, length and tank type.
 5. Launch: no physics jitter; decoupler fires.
+6. Tilt an end with a part stacked on it: the part follows, also after saving and loading.
+7. Cutting parts: pick an attached part, press Enter; the holes are there after loading and in flight.
 
 ## Opening the editor
 Right-click a part (can be switched off), press P with the mouse over it, or use "Edit shape".
@@ -122,7 +145,7 @@ The panel has a Full and a Compact tab; hover a Compact icon to see what it does
 |---|---|---|---|
 | P | open / close | Y | Full / Compact |
 | G | move gimbal | N | show the handles of all points |
-| H | hide / show all handles | | |
+| H | hide / show all handles | J | cut panel |
 | M | symmetry mode | O | link ends |
 | I | switch end | [ ] | previous / next point |
 | \ | select all / one | - = | fewer / more points |
