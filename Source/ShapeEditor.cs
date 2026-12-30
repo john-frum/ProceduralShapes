@@ -128,6 +128,7 @@ namespace ProceduralShapes
             tank = t;
             if (!histories.TryGetValue(openId, out history)) histories[openId] = history = new History();
             history.Sync(t.Main.State);
+            Prune(t.Shape);            // KSP's undo may have brought back a shape with fewer points
             text.Clear();
             summaryAt = 0;
         }
@@ -203,6 +204,9 @@ namespace ProceduralShapes
         static bool Modifier => Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift)
                              || Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
 
+        // Alt+click copies a part in KSP. While Alt is held, points and handles let the click through to it.
+        bool Copying => !Busy && !grabbed && !adding && GameSettings.MODIFIER_KEY.GetKey(true);
+
         void Update()
         {
             if (placed != null) { ModuleShapedTank.SyncPlaced(placed); placed = null; }
@@ -235,11 +239,12 @@ namespace ProceduralShapes
             if (Input.GetMouseButtonDown(0) && !overPanel) unfocus = true;
 
             CollectHandles();
-            hoverRing = Busy || overPanel ? -1 : HoverRing(mouse);
-            hover = Busy || overPanel ? null : Pick(mouse);
+            bool copying = Copying;
+            hoverRing = Busy || overPanel || copying ? -1 : HoverRing(mouse);
+            hover = Busy || overPanel || copying ? null : Pick(mouse);
             if (hover != null) hoverRing = -1;             // dots lie on top of the rings
-            hoverCut = Busy || overPanel || hover != null || hoverRing >= 0 ? NoCut : PickCut(mouse);
-            if (!Busy && Input.GetMouseButtonDown(0) && !overPanel)
+            hoverCut = Busy || overPanel || copying || hover != null || hoverRing >= 0 ? NoCut : PickCut(mouse);
+            if (!Busy && !copying && Input.GetMouseButtonDown(0) && !overPanel)
             {
                 if (adding) PickPart();
                 else if (hoverCut != NoCut || hoverRing >= 0)
@@ -515,7 +520,7 @@ namespace ProceduralShapes
 
         int HoverAxis(Vector2 mouse)
         {
-            if (!Settings.Gimbal || !HandlesShown) return -1;
+            if (!Settings.Gimbal || !HandlesShown || Copying) return -1;
             int found = -1;
             float best = 8;
             for (int axis = 0; axis < 3; axis++)

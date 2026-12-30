@@ -20,8 +20,12 @@
 - New settings page: UI scale, full or compact panel, opacity of the handles, open on right-click. The panels are a
   bit smaller by default (85%).
 - Right-click on a match button also takes over the other part's number of points.
+- The cut panel warns that many holes at once take a lot of CPU time.
+- New guide that explains every function, in `docs/guide.md`.
 
 **Fixes**
+- Alt+click on a point, handle or arrow did not copy the part, because the editor kept the click. It copies now.
+- An error in the panel when KSP's undo brought back a shape with fewer points.
 - Detaching and reattaching a group of parts with symmetry could mix up shapes: parts with a counterpart inside the
   group got a shape mirrored the wrong way, and stacked parts could come loose.
 - With mirror symmetry, a counterpart could end up slightly different while its part was changing length or position.

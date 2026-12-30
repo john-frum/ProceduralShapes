@@ -646,6 +646,7 @@ namespace ProceduralShapes
         {
             if (Event.current.type == EventType.MouseDown) GUIUtility.keyboardControl = 0;
             CutControls();
+            GUILayout.Label(CutWarning, warningStyle);
             if (Event.current.type == EventType.Repaint)
             {
                 cutTooltip = GUI.tooltip;
@@ -653,6 +654,9 @@ namespace ProceduralShapes
             }
             GUI.DragWindow();
         }
+
+        const string CutWarning = "Careful: cutting uses the CPU. Too many cutting parts or copies at once can freeze the game for a while, "
+            + "and lower the frame rate while you edit.";
 
         void CutControls()
         {

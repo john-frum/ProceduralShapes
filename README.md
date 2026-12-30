@@ -14,17 +14,23 @@ A Bell X-1 (above) and a Bell X-1B, both built using this mod.
 
 ![A white Bell X-1B in the KSP hangar](docs/images/bell-x-1b.jpg)
 
-The editor's Full panel, with a plain cylinder and a hollow, flared shape:
+Move points and bend the sides, with a panel that shows every value:
 
-![Full panel next to a cylinder with its handles](docs/images/panel-full.jpg)
-![Full panel next to a hollow, flared shape](docs/images/panel-full-hollow.jpg)
+![A curved shape next to the Full panel](docs/images/panel-full-curved.jpg)
 
-The Compact panel, which uses icons:
+Tilt and twist the ends:
 
-![Compact panel next to a curved shape with its handles](docs/images/panel-compact.jpg)
-![Compact panel next to a shape with one end offset](docs/images/panel-compact-offset.jpg)
+![A bent part with the rings and arrows on its turned end](docs/images/turned-end.jpg)
 
-These pictures are from version 1.0.0. The handles are calmer now, and the panel is laid out differently.
+Cut holes:
+
+![Four round holes in a row through a part, next to the cut panel](docs/images/cut-panel.jpg)
+
+The Compact panel uses icons:
+
+![A star shape next to the Compact panel](docs/images/panel-compact.jpg)
+
+More pictures are in the [guide](docs/guide.md).
 
 ## Install (players)
 1. Download the ProceduralShapes zip from the Releases page, not from the green "Code" button.
@@ -32,6 +38,9 @@ These pictures are from version 1.0.0. The handles are calmer now, and the panel
    RealFuels is used for propellant if it is installed; otherwise the tanks hold stock fuels.
    Textures Unlimited is optional, for recolouring.
 3. Copy `GameData/ProceduralShapes` from the zip into the game's `GameData` folder.
+
+This page describes version 1.2.0. Until that is on the Releases page, turning ends, cutting parts and the structural
+part are only in the source; see below for how to build it.
 
 ## Build and install
 1. Install the .NET SDK.
@@ -50,55 +59,22 @@ These pictures are from version 1.0.0. The handles are calmer now, and the panel
 Geometry tests: `mcs Source/ShapeGeometry.cs Source/ToolingSize.cs Source/CutPart.cs Source/MeshCut.cs Tests/Tests.cs -out:t.exe && mono t.exe`
 
 ## Using it
-Right-click a part, **Edit shape**. Drag the dots, or use the sliders and type a value + Enter.
-- White dots are the points of the outline; click one to select it (green) and see its handles. Yellow points move
-  along with it. Blue handles bend the outline, the orange diamond bends the side wall, and the pink square shifts
-  the whole end. Hover anything to see what it is.
-- While you drag, everything else is hidden and the value is shown beside the mouse. Hold Ctrl for round values.
-- Cross-section handles are easiest to drag looking down on the end, side handles looking from the side.
-- Only the point you are editing shows its handles, and handles you could not drag from the current camera angle
-  are hidden. "All handles" (N) shows everything. "Hide handles" (H) hides everything, to look at the shape.
-- Curve handles go up to 4 times the length that makes a circle.
-- The panel goes from the whole part down to one point: View, Size, Symmetry, End shape, Points and Point values.
-  Click a heading to fold that section; the panel remembers it.
-- Restore X or Z symmetry makes a lopsided part the same on both sides again. The side of the selected point is
-  kept; with no point selected, or one on the mirror line, both sides meet halfway.
-- Outline: round, oval, box or flat side in one click, for the selected end (or both, if they are linked).
-- "Settings" in the panel: UI scale, Full or Compact, and the opacity of the points and handles (50% at first; at 0% they
-  cannot be clicked).
-- Click away from the points and the panel to deselect all points.
-- Shift or Ctrl+click points to select several. Sliders give them all the same value; dragging moves them.
-- Point symmetry: Off, Radial (2x, 4x, ... for one point) or Mirror (X, Z or both).
-- KSP symmetry: radial and mirrored copies of a part follow its shape.
-- Match size, curvature or both: shown when another procedural shape part is on the selected end. Your number of
-  points stays, so with fewer points than the other part the match can be slightly off. Right-click the button to take
-  over the other part's number of points as well.
-- Move gimbal: X and Z move points, Y changes the length.
-- Right-click the arrows beside a slider to step 0.5 (Shift 1, Ctrl 0.1, Alt 0.01). Left clicks do nothing there.
-- Turning an end: click "Unlock rotation" (or U) first. Then pull a point along the part to tilt its end, or click the
-  pink square and drag one of the three rings, or use Tilt X, Tilt Z and Twist. The rings follow the turned face. While
-  rotation is locked, the ends keep their direction and pulling along the part changes the length. Parts stacked on
-  the end follow its tilt. Ctrl gives steps of 5 degrees.
-- Side handles stand at a right angle on the end face, wherever the point or the end is moved. "Straight" makes the
-  walls straight lines between the ends instead, and "Square" puts the handles back.
-- Hollow: wall thickness per end. Fuel volume is the wall only.
-- Handle modes: Mirrored, Aligned (same direction, separate lengths), Broken (a sharp corner).
+**[The guide](docs/guide.md) explains every button, handle and value.** In short:
 
-## Cutting parts
-"Cut panel" in the main panel (or J) opens a second panel for holes in the part.
-1. Click "Add cutting parts", click the procedural shape tanks that should cut, and press Enter. They leave the craft
-   and become cutting parts, in the same place. Or press Enter right away for a new one.
-2. Select a cutting part in the list, or click its orange dot. The main panel now edits its shape.
-3. Place it with "Move" (arrows, or drag the dot) or "Turn" (rings). "Shape" shows its points and handles instead.
+1. Right-click a part and the panel opens. You can also press P with the mouse over it, or click "Edit shape".
+2. Click a white dot to select a point, and drag it. Blue handles bend the outline, the orange diamond bends the side
+   wall, and the pink square shifts the whole end. Hold Ctrl for round values.
+3. Or use the panel: sliders, exact numbers, ready-made outlines, symmetry, nose cones, and matching the part next to it.
+4. "Unlock rotation" (U) lets you tilt and twist the ends.
+5. "Cut panel" (J) takes holes out of a part, using other parts or new ones. The holes are only for show: mass, fuel,
+   price, drag and collisions ignore them.
+6. "Settings" has the size of the panels, Full or Compact, and the opacity of the handles.
 
-- Mirror: the same cut on the other side of the part's middle. Copies in a row, and in a circle around an axis. They
-  can be combined, and follow the original; "Make the copies separate" ends that.
-- Cutting parts can be hollow, bent or pointed like any other. "Cut through" makes one long enough.
-- They are only visible while the cut panel is open, and are saved with the part they cut. Copies made with KSP
-  symmetry or Alt+click have the same holes.
-- The holes are only for show: mass, fuel, price, drag and collisions ignore them.
-- Parts with other parts attached, the first part of a craft, decouplers and other mods' parts cannot become cutting
-  parts. Undo in the panel does not bring back a part that became one; KSP's Ctrl+Z does, if it was attached.
+Alt+click copies a part with its shape and holes, and KSP symmetry works as usual.
+
+> **Cutting uses the CPU.** Too many cutting parts or copies at once can freeze the game for a while and lower the frame
+> rate while you edit. In flight the holes are calculated once, when the vessel loads.
+> [More about performance](docs/guide.md#performance)
 
 ## Stock career and science
 - Choose the contents in the part's right-click menu: liquid fuel and oxidizer, either one alone, monopropellant,
@@ -126,7 +102,7 @@ Right-click a part, **Edit shape**. Drag the dots, or use the sliders and type a
 - Recolouring needs Textures Unlimited: one colour for the sides, one for the ends.
   With Procedural Parts installed its texture sets are offered; without it, one plain metal set.
 - A strong tilt on a short part can make its walls cross. More length helps.
-- Hundreds of holes in one part make editing slower.
+- Many holes in one part make editing slow: about a second per change for 128, much longer beyond that.
 - 4 to 16 points per end (even numbers).
 - Reducing the point count loses detail.
 - Nose cone puts the tip on the selected end. If the other end is already a point, the tip moves over.
@@ -142,26 +118,6 @@ Right-click a part, **Edit shape**. Drag the dots, or use the sliders and type a
 5. Launch: no physics jitter; decoupler fires.
 6. Tilt an end with a part stacked on it: the part follows, also after saving and loading.
 7. Cutting parts: pick an attached part, press Enter; the holes are there after loading and in flight.
-
-## Opening the editor
-Right-click a part (can be switched off), press P with the mouse over it, or use "Edit shape".
-The panel can be Full or Compact (Settings, or Y); hover a Compact icon to see what it does.
-
-## Shortcuts (while the panel is open; P works any time)
-| Key | Action | Key | Action |
-|---|---|---|---|
-| P | open / close | Y | Full / Compact |
-| G | move gimbal | N | show the handles of all points |
-| H | hide / show all handles | J | cut panel |
-| U | lock / unlock the rotation of the ends | | |
-| M | symmetry mode | O | link ends |
-| I | switch end | [ ] | previous / next point |
-| \ | select all / one | - = | fewer / more points |
-| , | copy to X opposite | . | copy to Z opposite |
-| / | copy radially | ; ' | match size / curvature |
-
-Undo and redo are KSP's Ctrl+Z and Ctrl+Y. Keys can be changed in
-`GameData/ProceduralShapes/PluginData/settings.cfg`.
 
 ## License
 Public domain, under the [Unlicense](LICENSE): use, change or share it freely, with no credit needed.

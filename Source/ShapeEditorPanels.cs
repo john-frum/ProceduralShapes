@@ -23,7 +23,7 @@ namespace ProceduralShapes
         Symmetry viewMode;
         int viewCount;
         static readonly Dictionary<string, Texture2D> icons = new Dictionary<string, Texture2D>();
-        GUIStyle iconStyle, smallStyle, smallLabel, headerStyle, tipStyle;
+        GUIStyle iconStyle, smallStyle, smallLabel, warningStyle, headerStyle, tipStyle;
 
         // ---- actions, shared by both tabs and the shortcuts ----
 
@@ -767,6 +767,8 @@ namespace ProceduralShapes
                 headerStyle = new GUIStyle(GUI.skin.button) { alignment = TextAnchor.MiddleLeft, fontStyle = FontStyle.Bold, padding = new RectOffset(6, 2, 1, 1) };
                 headerStyle.normal.textColor = headerStyle.hover.textColor = new Color(1, 0.75f, 0.35f);
                 smallLabel = new GUIStyle(GUI.skin.label) { fontSize = 11 };
+                warningStyle = new GUIStyle(GUI.skin.label) { fontSize = 12, wordWrap = true };
+                warningStyle.normal.textColor = new Color(1, 0.75f, 0.35f);
             }
             if (Event.current.type == EventType.Layout)
             {
