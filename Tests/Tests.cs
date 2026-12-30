@@ -81,7 +81,7 @@ class Tests
             below.Set(below.Targets(Ids(17), 17, off0, false), Param.Radius, 1.7);
             below.Set(below.Targets(Ids(17), 17, off0, false), Param.OutAngle, 20);
             below.Set(below.Targets(Ids(18), 18, off0, false), Param.Flare, 15);
-            var mine = new Shape(3, 2);
+            var mine = new Shape(3, 2); mine.SetNodeCount(8);
             mine.MatchSize(0, below, 1, map);
             bool fits = mine.Count == 8;
             for (int n = 0; n < 8; n++)
@@ -253,6 +253,116 @@ class Tests
         for (int n = 0; n < 4; n++) tip.Nodes[1, n][Param.Radius] = 0;
         few.MatchCurvature(0, tip, 1, v => new V3(v.x, v.y - 3, v.z));
         Check(!few.Serialize().Contains("NaN"), "matching a pointed end is safe");
+        // Matching never changes the number of points, and stays close with too few or too many.
+        foreach (int theirs in new[] { 4, 8, 12 })
+            foreach (int mineCount in new[] { 4, 6, 8, 12 })
+            {
+                var them = new Shape(2, 3); them.SetNodeCount(theirs);
+                them.ApplyProfile(1, Profile.Oval);
+                them.OffX[1] = 0.4;
+                var fit = new Shape(3, 2); fit.SetNodeCount(mineCount);
+                string far = fit.Nodes[1, 0][Param.Radius] + ";" + fit.Nodes[1, 1][Param.Radius];
+                Func<V3, V3> up = v => new V3(v.x, v.y - 3, v.z);
+                fit.MatchSize(0, them, 1, up);
+                fit.MatchCurvature(0, them, 1, up);
+                double miss = stray(fit, them, up);
+                Check(fit.Count == mineCount && miss < 0.03 && far == fit.Nodes[1, 0][Param.Radius] + ";" + fit.Nodes[1, 1][Param.Radius],
+                      mineCount + " points match " + theirs + ", off by " + miss.ToString("F4"));
+            }
+
+        // Handles of points on a mirror line move both ways, and past the old limit of 2.
+        foreach (MirrorPlane plane in new[] { MirrorPlane.X, MirrorPlane.Z, MirrorPlane.Both })
+            for (int n = 0; n < 4; n++)
+                foreach (Grip grip in new[] { Grip.InHandle, Grip.OutHandle })
+                {
+                    var sym = new SymmetrySetting { Mode = Symmetry.Mirror, Plane = plane };
+                    var g = new Shape(2, 3);
+                    bool outgoing = grip == Grip.OutHandle;
+                    V3 start = g.RingTip(0, n, outgoing), move = g.Tangent(n) * (outgoing ? 0.9 : -0.9);
+                    g.Move(grip, g.Targets(Ids(n), n, sym, false), move, sym);
+                    bool follows = Same(g.RingTip(0, n, outgoing), start + move);
+                    // The whole outline is still symmetric.
+                    var other = g.Transformed(v => new V3(plane == MirrorPlane.Z ? v.x : -v.x, v.y, plane == MirrorPlane.X ? v.z : -v.z));
+                    for (int k = 0; k < 4; k++)
+                        for (int side1 = 0; side1 < 2; side1++)
+                            follows &= Same(other.RingTip(0, k, side1 == 0), g.RingTip(0, k, side1 == 0));
+                    Check(follows && g.Nodes[0, n][Param.OutLength] > 2, "handle slides along the mirror line: " + plane + " " + n + " " + grip);
+                }
+        var bend = new Shape(2, 3);
+        bend.Move(Grip.OutHandle, bend.Targets(Ids(0), 0, both, false), new V3(-0.4, 0, 0), both);
+        Check(bend.Nodes[0, 0].mode == HandleMode.Free && Near(bend.Nodes[0, 0][Param.InAngle], -bend.Nodes[0, 0][Param.OutAngle], 1e-9)
+              && Near(bend.Nodes[0, 2][Param.OutAngle], bend.Nodes[0, 0][Param.OutAngle], 1e-9), "bent handles on the mirror make a corner");
+        bend.SetMode(Ids(0), HandleMode.Mirrored, both);
+        Check(bend.Nodes[0, 0][Param.InAngle] == 0 && bend.Nodes[0, 0][Param.OutAngle] == 0, "smooth again on the mirror is flat");
+        // Pulling a handle through its point and back must not lose it.
+        var pulled = new Shape(2, 3);
+        pulled.Move(Grip.OutHandle, pulled.Targets(Ids(0), 0, off0, false), new V3(0, 0, -5));
+        Check(pulled.Nodes[0, 0][Param.OutLength] < 0.5, "handle pulled through its point shrinks");
+        pulled.Move(Grip.OutHandle, pulled.Targets(Ids(0), 0, off0, false), new V3(0, 0, 0.6));
+        Check(pulled.Nodes[0, 0][Param.OutLength] > 0.5, "and can be pulled out again");
+        pulled.Move(Grip.OutHandle, pulled.Targets(Ids(0), 0, off0, false), new V3(0, 0, 50));
+        Check(pulled.Nodes[0, 0][Param.OutLength] == 4, "handles reach 4");
+
+        // Ready-made cross-sections.
+        foreach (Profile profile in new[] { Profile.Round, Profile.Oval, Profile.Box, Profile.FlatSide })
+            foreach (int count in new[] { 4, 6, 8, 16 })
+            {
+                var c = new Shape(2, 3); c.SetNodeCount(count);
+                c.ApplyProfile(0, profile); c.ApplyProfile(1, profile);
+                double area = Vol(c) / 3;
+                // Exact areas: circle, ellipse, |x|^5+|z|^5=1, and roughly the circle without its cut-off side.
+                double wanted = profile == Profile.Round ? Math.PI : profile == Profile.Oval ? 0.6 * Math.PI : profile == Profile.Box ? 3.80 : 2.67;
+                Check(c.Count == count && Near(area, wanted, 0.05) && Near(c.Width(), 2, 0.03) && !c.Serialize().Contains("NaN"),
+                      profile + " with " + count + " points, area " + area.ToString("F3") + " width " + c.Width().ToString("F3"));
+            }
+
+        // Career size limits.
+        var narrow = new Shape(1.25, 3);
+        var wide = narrow.Copy();
+        wide.Move(Grip.Node, wide.Targets(Ids(0), 0, off0, true), new V3(3, 0, 0));
+        double limited = wide.FitWidth(narrow, 2.5).Width();
+        Check(limited > 2.45 && limited < 2.51, "width stops at the limit " + limited);
+        var pasted = new Shape(5, 3); pasted.SetNodeCount(8);
+        limited = pasted.FitWidth(narrow, 2.5).Width();
+        Check(limited > 2.45 && limited < 2.51, "pasted shape is scaled down " + limited);
+        Check(wide.FitWidth(wide, 1).Serialize() == wide.Serialize(), "a shape that was too wide already is left alone");
+        Check(Math.Abs(wide.Width() - MeshData.Build(wide).MaxWidth) < 0.01, "quick width agrees with the mesh");
+
+        // Restoring symmetry after free-hand edits.
+        foreach (int count in new[] { 4, 6, 8 })
+            foreach (MirrorPlane plane in new[] { MirrorPlane.X, MirrorPlane.Z })
+                foreach (int keep in new[] { -1, 0, 1, 2 })
+                {
+                    var g = new Shape(2, 3); g.SetNodeCount(count);
+                    var random = new Random(count * 10 + keep);
+                    foreach (Node node in g.Nodes)
+                    {
+                        node[Param.Radius] += random.NextDouble() * 0.5;
+                        node[Param.Slide] = random.NextDouble() * 0.3;
+                        node[Param.InLength] = 1 + random.NextDouble();
+                        node[Param.OutAngle] = random.NextDouble() * 30;
+                        node[Param.Flare] = random.NextDouble() * 20;
+                        node.mode = HandleMode.Free;
+                    }
+                    g.OffX[1] = 0.3; g.OffZ[1] = 0.2;
+                    var was = g.Copy();
+                    g.RestoreSymmetry(plane, keep);
+                    Func<V3, V3> mirrorIt = v => plane == MirrorPlane.X ? new V3(-v.x, v.y, v.z) : new V3(v.x, v.y, -v.z);
+                    var image = g.Transformed(mirrorIt);
+                    bool good = (plane == MirrorPlane.X ? g.OffZ[1] == 0.2 : g.OffX[1] == 0.3);
+                    for (int e = 0; e < 2; e++)
+                        for (int n = 0; n < count; n++)
+                            good &= Same(image.NodePos(e, n), g.NodePos(e, n)) && Same(image.RingTip(e, n, true), g.RingTip(e, n, true))
+                                 && Same(image.RingTip(e, n, false), g.RingTip(e, n, false)) && Same(image.FlareTip(e, n), g.FlareTip(e, n));
+                    double lean = keep < 0 ? 0 : plane == MirrorPlane.X ? Math.Cos(g.Angle(keep)) : Math.Sin(g.Angle(keep));
+                    if (Math.Abs(lean) > 1e-6) good &= g.Nodes[0, keep][Param.Radius] == was.Nodes[0, keep][Param.Radius] && g.Nodes[0, keep][Param.Slide] == was.Nodes[0, keep][Param.Slide];
+                    Check(good, "restore symmetry " + plane + ", " + count + " points, keep " + keep);
+                }
+
+        var snap = new Shape(2, 3);
+        var snapTargets = snap.Targets(Ids(0), 0, both, false);
+        snap.Move(Grip.Node, snapTargets, new V3(0.137, 0, 0), both); snap.Snap(Grip.Node, snapTargets);
+        Check(Near(snap.Nodes[0, 0][Param.Radius], 1.15, 1e-9) && Near(snap.Nodes[0, 2][Param.Radius], 1.15, 1e-9), "snapping");
         return failed;
     }
 }

@@ -54,9 +54,13 @@ namespace ProceduralShapes
         public double this[Param p] { get => v[(int)p]; set => v[(int)p] = value; }
     }
 
+    // Ready-made cross-sections.
+    public enum Profile { Round, Oval, Box, FlatSide }
+
     public class Shape
     {
         public const int MinNodes = 4, MaxNodes = 16;
+        public const double MaxHandle = 4, MaxAngle = 85;     // limits of the cross-section handles
         public int Count { get; private set; }        // points per end, always even
         // Handle length that turns Count cubic Beziers into a circle.
         public double Kappa => 4.0 / 3 * Math.Tan(Math.PI / (2 * Count));
@@ -84,8 +88,8 @@ namespace ProceduralShapes
             switch (p)
             {
                 case Param.Radius: case Param.Slide: return Math.Max(-25, Math.Min(25, x));
-                case Param.InLength: case Param.OutLength: return Math.Max(0, Math.Min(2, x));
-                case Param.InAngle: case Param.OutAngle: return Math.Max(-75, Math.Min(75, x));
+                case Param.InLength: case Param.OutLength: return Math.Max(0, Math.Min(MaxHandle, x));
+                case Param.InAngle: case Param.OutAngle: return Math.Max(-MaxAngle, Math.Min(MaxAngle, x));
                 case Param.Flare: return Math.Max(-85, Math.Min(85, x));
                 default: return Math.Max(0, Math.Min(1, x));
             }
@@ -158,13 +162,15 @@ namespace ProceduralShapes
         }
 
         // Is the point its own mirror image? Then its two handles have to stay mirrored.
-        bool OnMirror(int n, SymmetrySetting sym) =>
+        public bool OnMirror(int n, SymmetrySetting sym) =>
             sym.MirrorsX && Side(Math.Cos(Angle(n))) == 0 || sym.MirrorsZ && Side(Math.Sin(Angle(n))) == 0;
 
         static void KeepMirrored(Node node, bool fromIn)
         {
             node[fromIn ? Param.OutLength : Param.InLength] = node[fromIn ? Param.InLength : Param.OutLength];
             node[fromIn ? Param.OutAngle : Param.InAngle] = -node[fromIn ? Param.InAngle : Param.OutAngle];
+            // Two mirrored handles that are not flat meet in a corner.
+            if (Math.Abs(node[Param.OutAngle]) > 1e-6) node.mode = HandleMode.Free;
         }
 
         public static bool IsSingle(ICollection<int> selection, bool linkEnds)
@@ -207,7 +213,9 @@ namespace ProceduralShapes
                 int e = target.Id / MaxNodes, n = target.Id % MaxNodes;
                 V3 d = target.Apply(delta);
                 bool mirrored = sym != null && OnMirror(n, sym);
-                if (mirrored)
+                // The point itself has to stay on the mirror line. Its handles do not: they are
+                // each other's mirror image and may move both ways.
+                if (mirrored && grip == Grip.Node)
                 {
                     if (sym.MirrorsX && Side(Math.Cos(Angle(n))) == 0) d.x = 0;
                     if (sym.MirrorsZ && Side(Math.Sin(Angle(n))) == 0) d.z = 0;
@@ -223,8 +231,7 @@ namespace ProceduralShapes
                 else if (g == Grip.Side)
                 {
                     V3 rel = FlareTip(e, n) + d - NodePos(e, n), axis = SideAxis(e, n);
-                    double along = rel.y / axis.y;
-                    if (along < 0.02) continue;
+                    double along = Math.Max(0.02, rel.y / axis.y);
                     double radial = V3.Dot(rel - axis * along, u);
                     node[Param.FlareLength] = Clamp(Param.FlareLength, along);
                     node[Param.Flare] = Clamp(Param.Flare, Math.Atan(radial / (along * Length)) * 180 / Math.PI);
@@ -237,8 +244,13 @@ namespace ProceduralShapes
                     V3 rel = (RingTip(e, n, outgoing) + d - NodePos(e, n)) * (outgoing ? 1 : -1);
                     double x = V3.Dot(rel, t), y = V3.Dot(rel, u);
                     Param angle = outgoing ? Param.OutAngle : Param.InAngle, length = outgoing ? Param.OutLength : Param.InLength;
-                    SetOne(node, angle, Clamp(angle, Math.Atan2(-y, x) * 180 / Math.PI));
-                    SetOne(node, length, Clamp(length, Math.Sqrt(x * x + y * y) / scale));
+                    double a = Clamp(angle, Math.Atan2(-y, x) * 180 / Math.PI);
+                    // A smooth point on the mirror line has flat handles, so small slips are ignored.
+                    if (mirrored && node.mode != HandleMode.Free && Math.Abs(a) < 6) a = 0;
+                    SetOne(node, angle, a);
+                    // At an angle limit the handle keeps following the mouse as far as it can.
+                    double reach = x * Math.Cos(a * Math.PI / 180) - y * Math.Sin(a * Math.PI / 180);
+                    SetOne(node, length, Clamp(length, reach / scale));
                     if (mirrored) KeepMirrored(node, !outgoing);
                 }
             }
@@ -255,13 +267,31 @@ namespace ProceduralShapes
             if (p == Param.OutLength) n[Param.InLength] = value;
         }
 
-        public void SetMode(IEnumerable<int> ids, HandleMode mode)
+        // Rounds what was dragged: 5 cm, 5 degrees, a tenth of a handle length.
+        public void Snap(Grip grip, IEnumerable<Target> targets)
+        {
+            Func<double, double, double> round = (x, step) => Math.Round(Math.Round(x / step) * step, 6);
+            foreach (Target t in targets)
+            {
+                Node n = Nodes[t.Id / MaxNodes, t.Id % MaxNodes];
+                var steps = grip == Grip.Node ? new[] { Param.Radius, Param.Slide }
+                    : grip == Grip.Side ? new[] { Param.Flare, Param.FlareLength }
+                    : new[] { Param.InAngle, Param.InLength, Param.OutAngle, Param.OutLength };
+                foreach (Param p in steps)
+                    n[p] = round(n[p], p == Param.Radius || p == Param.Slide || p == Param.FlareLength ? 0.05
+                        : p == Param.InLength || p == Param.OutLength ? 0.1 : 5);
+            }
+        }
+
+        public void SetMode(IEnumerable<int> ids, HandleMode mode, SymmetrySetting sym = null)
         {
             foreach (int id in ids)
             {
                 Node n = Nodes[id / MaxNodes, id % MaxNodes];
                 n.mode = mode;
-                SetOne(n, Param.OutAngle, n[Param.OutAngle]);
+                // On a mirror line only flat handles are both smooth and symmetric.
+                bool flat = mode != HandleMode.Free && sym != null && OnMirror(id % MaxNodes, sym);
+                SetOne(n, Param.OutAngle, flat ? 0 : n[Param.OutAngle]);
                 SetOne(n, Param.OutLength, n[Param.OutLength]);
             }
         }
@@ -480,18 +510,61 @@ namespace ProceduralShapes
                     if (done.Contains(Id(e, n)) || done.Contains(Id(e, m))) continue;
                     done.Add(Id(e, n));
                     done.Add(Id(e, m));
-                    Node from = Nodes[e, n], to = Nodes[e, m];
-                    Array.Copy(from.v, to.v, from.v.Length);
-                    to.mode = from.mode;
-                    to[Param.Slide] = -from[Param.Slide];
-                    to[Param.InLength] = from[Param.OutLength];
-                    to[Param.OutLength] = from[Param.InLength];
-                    to[Param.InAngle] = -from[Param.OutAngle];
-                    to[Param.OutAngle] = -from[Param.InAngle];
+                    CopyMirrored(Nodes[e, n], Nodes[e, m]);
                     written++;
                 }
             }
             return written;
+        }
+
+        static void CopyMirrored(Node from, Node to)
+        {
+            Array.Copy(from.v, to.v, from.v.Length);
+            to.mode = from.mode;
+            to[Param.Slide] = -from[Param.Slide];
+            to[Param.InLength] = from[Param.OutLength];
+            to[Param.OutLength] = from[Param.InLength];
+            to[Param.InAngle] = -from[Param.OutAngle];
+            to[Param.OutAngle] = -from[Param.InAngle];
+        }
+
+        // Makes the whole part its own mirror image across the X (or Z) plane. The side that point
+        // keep is on stays as it is. With keep below 0, or on the plane, both sides meet halfway.
+        public void RestoreSymmetry(MirrorPlane plane, int keep)
+        {
+            bool acrossX = plane == MirrorPlane.X;
+            Func<int, int> side = n => Side(acrossX ? Math.Cos(Angle(n)) : Math.Sin(Angle(n)));
+            int kept = keep < 0 ? 0 : side(keep);
+            for (int e = 0; e < 2; e++)
+            {
+                if (acrossX) OffX[e] = 0; else OffZ[e] = 0;
+                for (int n = 0; n < Count; n++)
+                {
+                    int m = (acrossX ? Count + Count / 2 - n : Count - n) % Count;
+                    Node a = Nodes[e, n], b = Nodes[e, m];
+                    if (m == n)
+                    {
+                        // On the plane: it may not lean to either side, and its handles are a pair.
+                        a[Param.Slide] = 0;
+                        if (a.mode != HandleMode.Free) a[Param.InAngle] = a[Param.OutAngle] = 0;
+                        if (kept == 0)
+                        {
+                            a[Param.OutLength] = (a[Param.InLength] + a[Param.OutLength]) / 2;
+                            a[Param.OutAngle] = (a[Param.OutAngle] - a[Param.InAngle]) / 2;
+                        }
+                        KeepMirrored(a, kept != 0 && side((n + 1) % Count) != kept);
+                    }
+                    else if (kept != 0) { if (side(n) == kept) CopyMirrored(a, b); }
+                    else if (n < m)
+                    {
+                        var image = new Node();
+                        CopyMirrored(b, image);
+                        for (int i = 0; i < a.v.Length; i++) a.v[i] = (a.v[i] + image.v[i]) / 2;
+                        a.mode = (HandleMode)Math.Max((int)a.mode, (int)b.mode);
+                        CopyMirrored(a, b);
+                    }
+                }
+            }
         }
 
         // Gives every point of the end the primary point's position and curves, turned around the centre.
@@ -579,10 +652,19 @@ namespace ProceduralShapes
             return segment >= 0;
         }
 
+        // The outline's furthest point in direction u, for outlines the centre lies outside of.
+        static V3 Furthest(V3[] outline, V3 u)
+        {
+            V3 best = outline[0];
+            foreach (V3 p in outline) if (V3.Dot(p, u) > V3.Dot(best, u)) best = p;
+            return best;
+        }
+
         // Puts the points of one end on the neighbour's outline, keeping our curve handles.
+        // The number of points never changes, so with fewer points than the neighbour the
+        // result is as close as our points allow.
         public void MatchSize(int end, Shape other, int otherEnd, Func<V3, V3> map)
         {
-            SetNodeCount(other.Count);
             bool aligned = Aligned(other, map);
             V3[] outline = aligned ? null : Outline(other, otherEnd, map);
             V3 middle = map(other.Center(otherEnd));
@@ -598,10 +680,12 @@ namespace ProceduralShapes
                 }
                 else
                 {
-                    // Turned differently: keep our own point directions, so the handles stay valid.
+                    // Other points: keep our own point directions, so the handles stay valid.
                     int segment;
                     V3 point;
-                    if (Hit(outline, Dir(n), out segment, out point)) radius = V3.Dot(point, Dir(n));
+                    if (!Hit(outline, Dir(n), out segment, out point)) point = Furthest(outline, Dir(n));
+                    radius = V3.Dot(point, Dir(n));
+                    slide = V3.Dot(point, Tangent(n));
                 }
                 Nodes[end, n][Param.Radius] = Clamp(Param.Radius, radius);
                 Nodes[end, n][Param.Slide] = Clamp(Param.Slide, slide);
@@ -614,7 +698,7 @@ namespace ProceduralShapes
         public void MatchCurvature(int end, Shape other, int otherEnd, Func<V3, V3> map)
         {
             if (Aligned(other, map)) CopyHandles(end, other, otherEnd, map);
-            else FitHandles(end, other, otherEnd, map);
+            else FitHandles(end, Outline(other, otherEnd, map));
             MatchSides(end, other, otherEnd, map);
         }
 
@@ -641,10 +725,22 @@ namespace ProceduralShapes
             }
         }
 
-        // Point counts or rotation differ: fit each of our curves to the matching piece of their outline.
-        void FitHandles(int end, Shape other, int otherEnd, Func<V3, V3> map)
+        // How far our points lie from the outline when it is placed around this origin.
+        double Misfit(int end, V3[] outline, V3 origin)
         {
-            V3[] outline = Outline(other, otherEnd, map);
+            double total = 0;
+            for (int n = 0; n < Count; n++)
+            {
+                V3 p = NodePos(end, n) - origin, hit;
+                int segment;
+                total += p.Length < 1e-6 ? 0 : Hit(outline, p.Normalized, out segment, out hit) ? (hit - p).Length : p.Length;
+            }
+            return total;
+        }
+
+        // Point counts or rotation differ: fit each of our curves to the matching piece of the outline.
+        void FitHandles(int end, V3[] outline)
+        {
             for (int n = 0; n < Count; n++)
             {
                 Node node = Nodes[end, n];
@@ -653,6 +749,8 @@ namespace ProceduralShapes
             }
             var middle = new V3(0, 0, 0);
             for (int n = 0; n < Count; n++) middle += NodePos(end, n) * (1.0 / Count);
+            // The outline sits around the end's centre, unless our whole cross-section was moved off it.
+            if (Misfit(end, outline, Center(end)) <= Misfit(end, outline, middle) + 1e-9) middle = Center(end);
 
             for (int n = 0; n < Count; n++)
             {
@@ -697,6 +795,86 @@ namespace ProceduralShapes
                 node[Param.InLength] = node[Param.OutLength] = (node[Param.InLength] + node[Param.OutLength]) / 2;
                 node.mode = HandleMode.Mirrored;
             }
+        }
+
+        // Gives one end a ready-made cross-section of the same width, with the points it has.
+        public void ApplyProfile(int end, Profile profile)
+        {
+            double r = 0;
+            for (int n = 0; n < Count; n++) r = Math.Max(r, Nodes[end, n][Param.Radius]);
+            if (r < 0.001) r = 0.625;                  // was a tip
+            for (int n = 0; n < Count; n++)
+            {
+                Node node = Nodes[end, n];
+                node[Param.Radius] = r;
+                node[Param.Slide] = node[Param.InAngle] = node[Param.OutAngle] = 0;
+                node[Param.InLength] = node[Param.OutLength] = 1;
+                node.mode = HandleMode.Mirrored;
+            }
+            if (profile == Profile.Round) return;
+
+            const int steps = 384;
+            var outline = new V3[steps];
+            for (int i = 0; i < steps; i++)
+            {
+                double a = 2 * Math.PI * i / steps, c = Math.Cos(a), s = Math.Sin(a), distance;
+                if (profile == Profile.Oval) distance = 1 / Math.Sqrt(c * c + s * s / (0.6 * 0.6));
+                else if (profile == Profile.Box) distance = Math.Pow(Math.Pow(Math.Abs(c), 5) + Math.Pow(Math.Abs(s), 5), -0.2);
+                else distance = Math.Pow(1 + Math.Pow(Math.Max(0, -s) / 0.6, 12), -1.0 / 12);     // a circle cut off at one side
+                outline[i] = new V3(c * r * distance, 0, s * r * distance);
+            }
+            for (int n = 0; n < Count; n++)
+            {
+                int segment;
+                V3 point;
+                if (Hit(outline, Dir(n), out segment, out point)) Nodes[end, n][Param.Radius] = V3.Dot(point, Dir(n));
+            }
+            FitHandles(end, outline);
+        }
+
+        // Widest measure of the part, across X or Z, as used for tooling and size limits.
+        public double Width()
+        {
+            const int along = 16;
+            double width = 0;
+            for (int i = 0; i <= along; i++)
+            {
+                double x0 = double.MaxValue, x1 = double.MinValue, z0 = x0, z1 = x1;
+                foreach (V3 v in Ring((double)i / along, Math.Max(2, 32 / Count)))
+                {
+                    x0 = Math.Min(x0, v.x); x1 = Math.Max(x1, v.x);
+                    z0 = Math.Min(z0, v.z); z1 = Math.Max(z1, v.z);
+                }
+                width = Math.Max(width, Math.Max(x1 - x0, z1 - z0));
+            }
+            return width;
+        }
+
+        // This shape if it fits the width, or else the closest one to it that does. before is the
+        // shape the edit started from; one that was already too wide may be edited, not widened.
+        public Shape FitWidth(Shape before, double max)
+        {
+            double width = Width();
+            if (width <= max + 1e-6) return this;
+            max = Math.Max(max, before.Width());
+            if (width <= max + 1e-6) return this;
+            double low = 0, high = 1;
+            bool same = before.Count == Count;
+            Shape best = same ? before : null;
+            for (int i = 0; i < 14; i++)
+            {
+                double f = (low + high) / 2;
+                Shape s = Copy();
+                foreach (Param p in same ? (Param[])Enum.GetValues(typeof(Param)) : new[] { Param.Radius, Param.Slide })
+                    for (int e = 0; e < 2; e++)
+                        for (int n = 0; n < Count; n++)
+                            // Part of the way from the old shape, or simply smaller if the points differ.
+                            s.Nodes[e, n][p] = (same ? before.Nodes[e, n][p] * (1 - f) : 0) + Nodes[e, n][p] * f;
+                if (s.Width() <= max + 1e-6) { low = f; best = s; }
+                else high = f;
+            }
+            if (best == before) { best = before.Copy(); best.Length = Length; }
+            return best ?? this;
         }
 
         // Least-squares cubic through a polyline with the end directions fixed.

@@ -24,11 +24,12 @@ The Compact panel, which uses icons:
 ![Compact panel next to a curved shape with its handles](docs/images/panel-compact.jpg)
 ![Compact panel next to a shape with one end offset](docs/images/panel-compact-offset.jpg)
 
-These panel pictures were taken before the opacity slider was added.
+These pictures are from version 1.0.0. The handles are calmer now, and the panel is laid out differently.
 
 ## Install (players)
 1. Download the ProceduralShapes zip from the Releases page, not from the green "Code" button.
-2. Install ModuleManager, and RealFuels for propellant. Target: KSP 1.12 with RO/RP-1.
+2. Install ModuleManager. The mod works in stock KSP 1.12 (sandbox, science and career) and with RO/RP-1.
+   RealFuels is used for propellant if it is installed; otherwise the tanks hold stock fuels.
    Textures Unlimited is optional, for recolouring.
 3. Copy `GameData/ProceduralShapes` from the zip into the game's `GameData` folder.
 
@@ -46,27 +47,55 @@ These panel pictures were taken before the opacity slider was added.
    ```
 3. `cd Source` then `dotnet build -c Release`. This also copies the mod into `DeployRoot/GameData/ProceduralShapes`.
 
-Needs ModuleManager, and RealFuels for propellant. Target: KSP 1.12 with RO/RP-1.
 Geometry tests: `mcs Source/ShapeGeometry.cs Tests/Tests.cs -out:t.exe && mono t.exe`
 
 ## Using it
 Right-click a part, **Edit shape**. Drag the dots, or use the sliders and type a value + Enter.
-- Large dot: end centre (skew). Medium: node radius. Small: curve handles.
+- White dots are the points of the outline; click one to select it (green) and see its handles. Yellow points move
+  along with it. Blue handles bend the outline, the orange diamond bends the side wall, and the pink square shifts
+  the whole end. Hover anything to see what it is.
+- While you drag, everything else is hidden and the value is shown beside the mouse. Hold Ctrl for round values.
 - Cross-section handles are easiest to drag looking down on the end, side handles looking from the side.
-- With more than 4 points, only selected points show handles. Handles you could not drag from the current
-  camera angle are hidden. "Show all nodes and handles" (N) shows everything.
+- Only the point you are editing shows its handles, and handles you could not drag from the current camera angle
+  are hidden. "All handles" (N) shows everything. "Hide handles" (H) hides everything, to look at the shape.
+- Curve handles go up to 4 times the length that makes a circle.
+- The panel goes from the whole part down to one point: View, Size, Symmetry, End shape, Points and Point values.
+  Click a heading to fold that section; the panel remembers it.
+- Restore X or Z symmetry makes a lopsided part the same on both sides again. The side of the selected point is
+  kept; with no point selected, or one on the mirror line, both sides meet halfway.
+- Outline: round, oval, box or flat side in one click, for the selected end (or both, if they are linked).
 - The opacity slider fades the nodes and handles, from 0 to 100% (50% at first). At 0% they cannot be clicked.
 - Click away from the points and the panel to deselect all points.
 - Shift or Ctrl+click points to select several. Sliders give them all the same value; dragging moves them.
 - Point symmetry: Off, Radial (2x, 4x, ... for one point) or Mirror (X, Z or both).
 - KSP symmetry: radial and mirrored copies of a part follow its shape.
-- Match size / curvature: shown when another procedural shape part is on the selected end.
+- Match size, curvature or both: shown when another procedural shape part is on the selected end. Your number of
+  points never changes, so with fewer points than the other part the match can be slightly off.
 - Move gimbal: X and Z move points, Y changes the length.
 - Right-click the arrows beside a slider to step 0.5 (Shift 1, Ctrl 0.1, Alt 0.01). Left clicks do nothing there.
 - Hollow: wall thickness per end. Fuel volume is the wall only.
 - Handle modes: Mirrored, Aligned (same direction, separate lengths), Broken (a sharp corner).
 
+## Stock career and science
+- Choose the contents in the part's right-click menu: liquid fuel and oxidizer, either one alone, monopropellant,
+  xenon, or empty. Fuel, mass and price follow the volume, in line with the stock FL-T tanks.
+- Tanks: Conventional (Basic Rocketry), Service Module (Advanced Flight Control), Isogrid, 10% lighter (Fuel
+  Systems), and Balloon, 20% lighter but fragile (Large Volume Containment). The decoupler is in Engineering 101.
+- Your technology sets the largest size:
+
+| Technology | Width | Length |
+|---|---|---|
+| from the start | 1.3 m | 4 m |
+| Advanced Rocketry | 1.9 m | 8 m |
+| Fuel Systems | 2.6 m | 12 m |
+| Large Volume Containment | 3.8 m | 20 m |
+| High-Performance Fuel Systems | 5.1 m | 30 m |
+| Very Heavy Rocketry | 50 m | 50 m |
+
+- For no size limits, set `careerLimits = False` in `PluginData/settings.cfg`. Everything else is in `Stock.cfg`.
+
 ## Known limits
+- Stock size limits apply while editing. A larger craft made in sandbox still loads in a career.
 - Surface-attached parts do not follow a shape change.
 - Colliders are convex slices, so dents are filled in for physics.
 - Recolouring needs Textures Unlimited: one colour for the sides, one for the ends.
@@ -75,7 +104,7 @@ Right-click a part, **Edit shape**. Drag the dots, or use the sliders and type a
 - Reducing the point count loses detail.
 - Nose cone puts the tip on the selected end. If the other end is already a point, the tip moves over.
 - RP-1 tooling uses the widest width and the length, so odd shapes are not charged extra.
-- Tech nodes, entry costs and decoupler balance are starting values. There are no size limits by tech.
+- Tech nodes, entry costs and decoupler balance are starting values. RP-1 has no size limits by tech.
 
 ## In-game test list
 1. No errors in KSP.log at load; parts appear in the tech tree.
@@ -92,7 +121,8 @@ The panel has a Full and a Compact tab; hover a Compact icon to see what it does
 | Key | Action | Key | Action |
 |---|---|---|---|
 | P | open / close | Y | Full / Compact |
-| G | move gimbal | N | show all nodes and handles |
+| G | move gimbal | N | show the handles of all points |
+| H | hide / show all handles | | |
 | M | symmetry mode | O | link ends |
 | I | switch end | [ ] | previous / next point |
 | \ | select all / one | - = | fewer / more points |

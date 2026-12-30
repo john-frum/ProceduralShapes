@@ -37,6 +37,8 @@ namespace ProceduralShapes
             }
         }
 
+        ModuleShapedFuel fuel;
+        ModuleShapedFuel Fuel => fuel != null ? fuel : fuel = part.FindModuleImplementing<ModuleShapedFuel>();
         bool UsesRealFuels => part.Modules.Contains("ModuleFuelTanks");
 
         public override void OnLoad(ConfigNode node)
@@ -87,6 +89,20 @@ namespace ProceduralShapes
                 }
                 catch (System.Exception e) { Debug.LogException(e); }
             }
+        }
+
+        // Longest this part may get, with the technology researched so far.
+        public double LengthLimit => System.Math.Max(minLength, System.Math.Min(maxLength, CareerLimits.Length));
+
+        // One line for the editor window: size, mass and price as they are now.
+        public string Summary()
+        {
+            if (data == null) return "";
+            float prefab = part.partInfo.partPrefab.mass, dry = prefab + part.GetModuleMass(prefab), full = dry + part.GetResourceMass();
+            float cost = part.partInfo.cost + part.GetModuleCosts(part.partInfo.cost);
+            return data.Volume.ToString("0.00") + " m\u00B3   " + dry.ToString("0.000") + " t"
+                + (full > dry + 0.0005f ? " empty, " + full.ToString("0.00") + " t full" : "")
+                + "   " + cost.ToString("0") + " funds";
         }
 
         [KSPEvent(guiActiveEditor = true, guiName = "Edit shape")]
@@ -166,6 +182,7 @@ namespace ProceduralShapes
         public void ResetShape()
         {
             Shape = new Shape(defaultDiameter, defaultLength);
+            if (Shape.Length > LengthLimit) Shape.Length = LengthLimit;
             ShapeChanged();
         }
 
@@ -390,6 +407,7 @@ namespace ProceduralShapes
             e.Set<string>("volName", "Tankage");
             e.Set<double>("newTotalVolume", data.Volume);
             part.SendEvent("OnPartVolumeChanged", e, 0);
+            if (Fuel != null) Fuel.SetVolume(data.Volume);
         }
 
         void UpdateDrag()
@@ -432,12 +450,13 @@ namespace ProceduralShapes
         public float GetModuleMass(float defaultMass, ModifierStagingSituation sit)
         {
             if (Shape == null || UsesRealFuels) return 0;
+            if (Fuel != null) return Fuel.DryMass(data.Volume, data.Area) - defaultMass;
             if (!isDecoupler) return (float)data.Area * dryMassPerM2 - defaultMass;
             float d = (float)data.MaxWidth;
             return 4 * (((0.0002f * d + 0.0075f) * d + 0.005f) * d) - defaultMass;
         }
         public float GetModuleCost(float defaultCost, ModifierStagingSituation sit) =>
-            Shape == null || UsesRealFuels ? 0 : (float)data.Volume * costPerM3;
+            Shape == null || UsesRealFuels ? 0 : Fuel != null ? Fuel.Cost(data.Volume) : (float)data.Volume * costPerM3;
         public ModifierChangeWhen GetModuleMassChangeWhen() => ModifierChangeWhen.FIXED;
         public ModifierChangeWhen GetModuleCostChangeWhen() => ModifierChangeWhen.FIXED;
     }

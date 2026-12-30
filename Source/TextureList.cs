@@ -8,6 +8,7 @@ namespace ProceduralShapes
         // every texture set that Procedural Parts tanks offer, including ones added by other mods.
         public static void ModuleManagerPostLoad()
         {
+            FuelType.Forget();
             var known = new HashSet<string>();
             foreach (var c in GameDatabase.Instance.GetConfigs("KSP_TEXTURE_SET")) known.Add(c.config.GetValue("name"));
             var names = new Dictionary<string, List<string>> { { "sides", new List<string>() }, { "ends", new List<string>() } };

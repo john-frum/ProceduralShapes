@@ -9,7 +9,8 @@ namespace ProceduralShapes
     // Editor preferences and shortcuts. Kept in PluginData, which builds never overwrite.
     public static class Settings
     {
-        public static bool Compact, ShowAll, Gimbal, OpenOnRightClick = true;
+        public static bool Compact, ShowAll, Gimbal, OpenOnRightClick = true, CareerLimits = true;
+        public static readonly HashSet<string> Folded = new HashSet<string>();     // closed sections of the panel
         public static float Opacity = 50;                // of the nodes and handles, in percent
 
         static readonly string[,] Defaults =
@@ -18,6 +19,7 @@ namespace ProceduralShapes
             { "tab", "Y" },
             { "gimbal", "G" },
             { "showAll", "N" },
+            { "hideHandles", "H" },
             { "symmetry", "M" },
             { "linkEnds", "O" },
             { "switchEnd", "I" },
@@ -68,11 +70,15 @@ namespace ProceduralShapes
             {
                 ConfigNode root = File.Exists(FilePath) ? ConfigNode.Load(FilePath) : null;
                 ConfigNode n = root == null ? null : root.GetNode("SETTINGS");
+                // The whole panel does not fit on a small screen.
+                if ((n == null || n.GetValue("folded") == null) && UnityEngine.Screen.height < 1000) Folded.Add("values");
                 if (n == null) { Save(); return; }
                 Compact = n.GetValue("compact") == "True";
                 ShowAll = n.GetValue("showAll") == "True";
                 Gimbal = n.GetValue("gimbal") == "True";
                 OpenOnRightClick = n.GetValue("openOnRightClick") != "False";
+                CareerLimits = n.GetValue("careerLimits") != "False";
+                Folded.UnionWith((n.GetValue("folded") ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries));
                 float opacity;
                 if (float.TryParse(n.GetValue("opacity"), NumberStyles.Float, CultureInfo.InvariantCulture, out opacity)
                     && opacity >= 0 && opacity <= 100) Opacity = opacity;
@@ -103,6 +109,8 @@ namespace ProceduralShapes
                 n.AddValue("showAll", ShowAll.ToString());
                 n.AddValue("gimbal", Gimbal.ToString());
                 n.AddValue("openOnRightClick", OpenOnRightClick.ToString());
+                n.AddValue("careerLimits", CareerLimits.ToString());
+                n.AddValue("folded", string.Join(",", new List<string>(Folded).ToArray()));
                 n.AddValue("opacity", Opacity.ToString(CultureInfo.InvariantCulture));
                 ConfigNode k = n.AddNode("KEYS");
                 for (int i = 0; i < Defaults.GetLength(0); i++) k.AddValue(Defaults[i, 0], Key(Defaults[i, 0]).ToString());

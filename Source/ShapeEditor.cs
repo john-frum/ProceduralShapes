@@ -38,8 +38,17 @@ namespace ProceduralShapes
         const string Lock = "ProceduralShapesEditor";
 
         enum Kind { Node, Center, In, Out, Flare }
-        struct Handle { public Kind kind; public int end, node; public Vector3 world; public Vector2 screen, root; public Vector3 normal; }
+        struct Handle
+        {
+            public Kind kind;
+            public int end, node;
+            public Vector3 world, normal;
+            public Vector2 screen, root;       // root: where its line starts
+            public bool far;                   // on the side facing away from the camera: drawn faint
+        }
         readonly List<Handle> handles = new List<Handle>();
+        Handle? hover;             // the one under the mouse
+        bool hidden;               // all nodes and handles switched off, to look at the shape
 
         Handle? drag;              // a dot being dragged
         int dragAxis = -1;         // or a gimbal arrow: 0 X, 1 Y, 2 Z
@@ -52,6 +61,9 @@ namespace ProceduralShapes
         Kind gimbalKind = Kind.Node;   // what the gimbal moves: the point, the end centre or one curve handle
         float axisSign;
 
+        bool grabbed;              // the mouse button went down on a dot or arrow and is still held
+        int guard;                 // frames for which the game must not see that click
+
         bool changed;
         uint openId;               // craftID of the edited part; survives the game's undo, unlike the object
         int lostFrames;
@@ -59,7 +71,8 @@ namespace ProceduralShapes
         History history = new History();
         readonly Dictionary<uint, History> histories = new Dictionary<uint, History>();
         static string clipboard;
-        string message = "";
+        string message = "", summary = "";
+        float messageUntil, summaryAt;
 
         bool Single => Shape.IsSingle(selection, linkEnds);
         bool Busy => drag != null || dragAxis >= 0;
@@ -68,6 +81,7 @@ namespace ProceduralShapes
         {
             instance = this;
             Settings.Load();
+            CareerLimits.Refresh();
             GameEvents.onEditorPartEvent.Add(OnPartEvent);
             GameEvents.onPartActionUIShown.Add(OnActionWindow);
         }
@@ -106,6 +120,14 @@ namespace ProceduralShapes
             if (!histories.TryGetValue(openId, out history)) histories[openId] = history = new History();
             history.Sync(t.Shape.Serialize());
             text.Clear();
+            summaryAt = 0;
+        }
+
+        // A note at the bottom of the window. It goes away by itself.
+        void Say(string note)
+        {
+            message = note;
+            messageUntil = Time.realtimeSinceStartup + 8;
         }
 
         // Ctrl+Z replaces every part object, so find the new one with the same id.
@@ -184,15 +206,36 @@ namespace ProceduralShapes
             {
                 drag = null;
                 dragAxis = -1;
+                grabbed = false;
+                guard = 0;
                 InputLockManager.RemoveControlLock(Lock);
                 if (openId != 0) Reattach();
                 return;
             }
             Prune(tank.Shape);
+            if (message.Length > 0 && Time.realtimeSinceStartup > messageUntil) message = "";
+            if (Time.realtimeSinceStartup >= summaryAt)
+            {
+                summary = tank.Summary();
+                summaryAt = Time.realtimeSinceStartup + 0.5f;
+            }
             if (Input.GetMouseButtonDown(0) && !overPanel) unfocus = true;
 
             CollectHandles();
-            if (!Busy && Input.GetMouseButtonDown(0) && !overPanel && !PressGimbal(mouse)) Press(mouse);
+            hover = Busy || overPanel ? null : Pick(mouse);
+            if (!Busy && HandlesShown && Input.GetMouseButtonDown(0) && !overPanel)
+            {
+                grabbed = hover != null || HoverAxis(mouse) >= 0;
+                if (!PressGimbal(mouse)) Press(mouse);
+            }
+            // KSP picks parts up when the button is let go, so the click stays ours until just after that.
+            if (grabbed)
+            {
+                guard = 3;
+                grabbed = Input.GetMouseButton(0);
+            }
+            else if (guard > 0) guard--;
+            if (guard > 0) Mouse.Left.ClearMouseState();
             if (dragAxis >= 0)
             {
                 if (Input.GetMouseButton(0)) DragGimbal(mouse);
@@ -204,8 +247,7 @@ namespace ProceduralShapes
                 else Release(drag.Value);
             }
             // Also lock while hovering, so the click does not pick the part up.
-            if (Busy || overPanel || HoverAxis(mouse) >= 0
-                || handles.Exists(h => HandleDistance(h, mouse) < 12))
+            if (Busy || overPanel || guard > 0 || hover != null || HoverAxis(mouse) >= 0)
                 InputLockManager.SetControlLock(ControlTypes.EDITOR_LOCK, Lock);
             else InputLockManager.RemoveControlLock(Lock);
             if (changed) { changed = false; tank.ShapeChanged(); }
@@ -260,8 +302,29 @@ namespace ProceduralShapes
             blockerRect.sizeDelta = new Vector2(window.width, window.height);
         }
 
+        // Career games: keep the shape within the size that can be built so far.
+        Shape Limited(Shape before, Shape s)
+        {
+            if (s.Length > tank.LengthLimit && s.Length > before.Length)
+            {
+                s.Length = Math.Max(before.Length, tank.LengthLimit);
+                if (CareerLimits.Length < tank.maxLength) Say(CareerLimits.Message("Length", CareerLimits.Length));
+            }
+            if (CareerLimits.Diameter == double.MaxValue) return s;
+            Shape fitted = s.FitWidth(before, CareerLimits.Diameter);
+            if (fitted != s) { Say(CareerLimits.Message("Width", CareerLimits.Diameter)); text.Clear(); }
+            return fitted;
+        }
+
+        Shape Saved()
+        {
+            Shape s;
+            return Shape.TryParse(tank.shapeData, out s) ? s : tank.Shape;
+        }
+
         void Use(Shape s)
         {
+            s = Limited(Saved(), s);
             string result = s.Serialize();
             if (result == tank.Shape.Serialize()) return;
             tank.Shape = s;
@@ -269,14 +332,14 @@ namespace ProceduralShapes
             changed = true;
         }
 
-        void Commit() { tank.shapeData = tank.Shape.Serialize(); changed = true; }
+        void Commit() { tank.Shape = Limited(Saved(), tank.Shape); tank.shapeData = tank.Shape.Serialize(); changed = true; }
 
         void Load(string data)
         {
             Shape s;
             if (!Shape.TryParse(data, out s)) return;
             s.Length = Math.Max(tank.minLength, Math.Min(tank.maxLength, s.Length));
-            tank.Shape = s;
+            tank.Shape = s = Limited(Saved(), s);
             tank.shapeData = s.Serialize();
             Prune(s);
             text.Clear();
@@ -371,7 +434,7 @@ namespace ProceduralShapes
 
         int HoverAxis(Vector2 mouse)
         {
-            if (!Settings.Gimbal) return -1;
+            if (!Settings.Gimbal || !HandlesShown) return -1;
             int found = -1;
             float best = 8;
             for (int axis = 0; axis < 3; axis++)
@@ -422,54 +485,103 @@ namespace ProceduralShapes
             bool lengthwise = dragAxis == 1 && (gimbalKind == Kind.Node || gimbalKind == Kind.Center);
             if (lengthwise)
                 // Ends stay centred on the part, so twice the movement keeps the dragged end under the mouse.
-                s.Length = Math.Max(tank.minLength, Math.Min(tank.maxLength, s.Length + 2 * move * (end == 1 ? 1 : -1)));
+                s.Length = Snap(Math.Max(tank.minLength, Math.Min(tank.maxLength, s.Length + 2 * move * (end == 1 ? 1 : -1))));
             else
             {
                 V3 delta = dragAxis == 0 ? new V3(move, 0, 0) : dragAxis == 1 ? new V3(0, move, 0) : new V3(0, 0, move);
-                if (gimbalKind == Kind.Center) { s.OffX[end] += delta.x; s.OffZ[end] += delta.z; }
-                else
-                {
-                    Grip grip = GripFor(gimbalKind);
-                    s.Move(grip, s.Targets(selection, primary, symmetry, linkEnds && grip != Grip.Side), delta, symmetry);
-                }
+                MoveGrabbed(s, gimbalKind, end, delta);
             }
             Use(s);
         }
 
+        // Ctrl while dragging: round values.
+        static bool Snapping => Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+        static double Snap(double v) => Snapping ? Math.Round(Math.Round(v / 0.05) * 0.05, 6) : v;
+
+        // What both the dots and the gimbal do with a movement.
+        void MoveGrabbed(Shape s, Kind kind, int e, V3 delta)
+        {
+            if (kind == Kind.Center)
+            {
+                s.OffX[e] = Snap(s.OffX[e] + delta.x);
+                s.OffZ[e] = Snap(s.OffZ[e] + delta.z);
+                return;
+            }
+            Grip grip = GripFor(kind);
+            // Side handles always edit one end; linking would copy the tilt the wrong way round.
+            List<Target> targets = s.Targets(selection, primary, symmetry, linkEnds && grip != Grip.Side);
+            s.Move(grip, targets, delta, symmetry);
+            if (Snapping) s.Snap(grip, targets);
+        }
+
         // ---- dragging dots ----
 
+        bool HandlesShown => !hidden && Settings.Opacity > 0;
+
+        // Which nodes and handles are on screen. To keep the view calm, only the point being edited
+        // shows its handles, unless asked for all, and a drag shows only what it moves.
         void CollectHandles()
         {
             handles.Clear();
-            if (Settings.Opacity <= 0) return;         // fully see-through: nothing to click by accident either
+            if (!HandlesShown) return;         // nothing to click by accident either
+            Shape s = tank.Shape;
+            HashSet<int> moving = Busy ? new HashSet<int>(Ids(Targets(linkEnds))) : null;
+            Kind grabbed = drag != null ? drag.Value.kind : gimbalKind;
+            for (int e = 0; e < 2; e++)
+            {
+                if (!Busy || Settings.ShowAll || grabbed == Kind.Center && e == end)
+                {
+                    Vector3 tip = CenterTip(e);
+                    if (Cam.WorldToScreenPoint(tip).z > 0)
+                        handles.Add(new Handle { kind = Kind.Center, end = e, world = tip, screen = ToScreen(tip),
+                            root = ToScreen(tank.ToWorld(s.Center(e))), normal = tank.ModelRoot.TransformDirection(Vector3.up) });
+                }
+                for (int n = 0; n < s.Count; n++)
+                {
+                    int id = Shape.Id(e, n);
+                    if (Busy && !Settings.ShowAll && (grabbed == Kind.Center || !moving.Contains(id))) continue;
+                    AddHandle(Kind.Node, e, n);
+                    if (Settings.ShowAll || id == primary && selection.Contains(id)) AddPointHandles(e, n);
+                }
+            }
+        }
+
+        void AddPointHandles(int e, int n)
+        {
+            AddHandle(Kind.In, e, n);
+            AddHandle(Kind.Out, e, n);
+            AddHandle(Kind.Flare, e, n);
+        }
+
+        void AddHandle(Kind kind, int e, int n)
+        {
             Shape s = tank.Shape;
             Camera cam = Cam;
             Transform model = tank.ModelRoot;
-            Action<Kind, int, int, V3, Vector3> add = (k, e, n, p, localNormal) =>
+            Vector3 point = tank.ToWorld(s.NodePos(e, n));
+            Vector3 world = kind == Kind.Node ? point : tank.ToWorld(kind == Kind.Flare ? s.FlareTip(e, n) : s.RingTip(e, n, kind == Kind.Out));
+            V3 plane = kind == Kind.Flare ? s.Tangent(n) : new V3(0, 1, 0);
+            Vector3 normal = model.TransformDirection(ModuleShapedTank.U(plane)).normalized;
+            // Handles whose working plane is seen edge-on are hard to drag, so they are hidden from
+            // this angle, unless asked for all. The one being dragged stays.
+            if (kind != Kind.Node && !Settings.ShowAll && !Busy && Mathf.Abs(Vector3.Dot(normal, cam.transform.forward)) < 0.2f) return;
+            if (cam.WorldToScreenPoint(world).z <= 0) return;
+            Vector2 root = ToScreen(point), screen = kind == Kind.Node ? root : ToScreen(world);
+            if (kind != Kind.Node && Vector2.Distance(root, screen) < 18)
             {
-                Vector3 w = tank.ToWorld(p), normal = model.TransformDirection(localNormal).normalized;
-                // Curve handles whose working plane is seen edge-on are hard to drag, so they are
-                // hidden from this angle, unless asked for all.
-                if (k != Kind.Node && !Settings.ShowAll && Mathf.Abs(Vector3.Dot(normal, cam.transform.forward)) < 0.2f) return;
-                Vector3 sp = cam.WorldToScreenPoint(w);
-                if (sp.z > 0) handles.Add(new Handle { kind = k, end = e, node = n, world = w, screen = new Vector2(sp.x, Screen.height - sp.y), normal = normal });
-            };
-            for (int e = 0; e < 2; e++)
-            {
-                Vector3 tip = CenterTip(e);
-                if (cam.WorldToScreenPoint(tip).z > 0)
-                    handles.Add(new Handle { kind = Kind.Center, end = e, world = tip, screen = ToScreen(tip),
-                        root = ToScreen(tank.ToWorld(s.Center(e))), normal = model.TransformDirection(Vector3.up) });
-                for (int n = 0; n < s.Count; n++)
-                {
-                    add(Kind.Node, e, n, s.NodePos(e, n), Vector3.up);
-                    // With many points, only selected ones show their curve handles, unless asked for all.
-                    if (s.Count > 4 && !Settings.ShowAll && !selection.Contains(Shape.Id(e, n))) continue;
-                    add(Kind.In, e, n, s.RingTip(e, n, false), Vector3.up);
-                    add(Kind.Out, e, n, s.RingTip(e, n, true), Vector3.up);
-                    add(Kind.Flare, e, n, s.FlareTip(e, n), ModuleShapedTank.U(s.Tangent(n)));
-                }
+                // Very short, or far away: draw it clear of its point, so it can always be grabbed.
+                V3 along = kind == Kind.Flare ? new V3(0, e == 0 ? 1 : -1, 0) : s.Tangent(n) * (kind == Kind.Out ? 1 : -1);
+                Vector2 ahead = ToScreen(point + model.TransformDirection(ModuleShapedTank.U(along)) * (ArmLength(point) * 0.3f));
+                Vector2 way = Vector2.Distance(root, screen) > 2 ? screen : ahead;
+                float length = Vector2.Distance(root, way);
+                if (length > 0.5f) screen = new Vector2(root.x + (way.x - root.x) * 18 / length, root.y + (way.y - root.y) * 18 / length);
             }
+            // Can the camera see the wall or the end face at this point?
+            Vector3 view = (point - cam.transform.position).normalized;
+            bool far = Vector3.Dot(model.TransformDirection(ModuleShapedTank.U(s.Dir(n))), view) > 0.1f
+                    && Vector3.Dot(model.TransformDirection(Vector3.up) * (e == 1 ? 1 : -1), view) > 0;
+            bool selected = selection.Contains(Shape.Id(e, n));
+            handles.Add(new Handle { kind = kind, end = e, node = n, world = world, normal = normal, screen = screen, root = root, far = far && !selected });
         }
 
         // The centre handle is a bar; its outer part counts in full, its foot only if nothing else is there.
@@ -479,9 +591,10 @@ namespace ProceduralShapes
             return Math.Min(SegmentDistance(mouse, Between(h.root, h.screen, 0.4f), h.screen), Vector2.Distance(mouse, h.root) + 3);
         }
 
-        void Press(Vector2 mouse)
+        // The node or handle a click here would grab.
+        Handle? Pick(Vector2 mouse)
         {
-            // Where dots overlap (a pointed tip), prefer selected points.
+            // Where dots overlap (a pointed tip), prefer selected points, then ones in front.
             float best = float.MaxValue;
             Handle? hit = null;
             foreach (Handle h in handles)
@@ -490,8 +603,15 @@ namespace ProceduralShapes
                 if (d >= 12) continue;
                 if (h.kind != Kind.Center && selection.Contains(Shape.Id(h.end, h.node))) d -= 2;
                 if (h.kind == Kind.Node) d -= 1;           // points win over handles lying on them
+                if (h.far) d += 4;
                 if (d < best) { best = d; hit = h; }
             }
+            return hit;
+        }
+
+        void Press(Vector2 mouse)
+        {
+            Handle? hit = Pick(mouse);
             if (hit == null) { if (!Modifier) Deselect(); return; }
             Handle handle = hit.Value;
             int id = Shape.Id(handle.end, handle.node);
@@ -540,14 +660,7 @@ namespace ProceduralShapes
             if (!Shape.TryParse(dragShape, out s)) return;
             Vector3 d = local - dragFrom;
             V3 delta = new V3(d.x, d.y, d.z);
-            if (h.kind == Kind.Center) { s.OffX[h.end] += delta.x; s.OffZ[h.end] += delta.z; }
-            else
-            {
-                Grip grip = h.kind == Kind.Node ? Grip.Node : h.kind == Kind.In ? Grip.InHandle
-                          : h.kind == Kind.Out ? Grip.OutHandle : Grip.Side;
-                // Side handles always edit one end; linking would copy the tilt the wrong way round.
-                s.Move(grip, s.Targets(selection, primary, symmetry, linkEnds && grip != Grip.Side), delta, symmetry);
-            }
+            MoveGrabbed(s, h.kind, h.end, delta);
             Use(s);
         }
 
@@ -564,55 +677,102 @@ namespace ProceduralShapes
         {
             TrackFocus();
             if (tank == null) return;
-            if (Event.current.type == EventType.Repaint) DrawOverlay();
+            if (Event.current.type == EventType.Repaint && HandlesShown) DrawOverlay();
             DrawPanel();
         }
+
+        static readonly Color PointColor = new Color(0.93f, 0.93f, 0.93f), SelectedColor = new Color(0.3f, 1, 0.3f),
+            PartnerColor = new Color(1, 0.9f, 0.2f), CurveColor = new Color(0.35f, 0.8f, 1), SideColor = new Color(1, 0.6f, 0.2f),
+            CenterColor = new Color(0.95f, 0.45f, 0.9f);
+
+        static Color ColorOf(Kind kind) => kind == Kind.Center ? CenterColor : kind == Kind.Flare ? SideColor
+            : kind == Kind.Node ? PointColor : CurveColor;
 
         void DrawOverlay()
         {
             Shape s = tank.Shape;
+            // The outline the dots belong to: the edited end, or both if they are linked.
+            for (int e = 0; e < 2; e++)
+                if (e == end || linkEnds) Outline(s, e);
+
             // Mirror planes, drawn across the selected end.
             double reach = 0.3;
             for (int n = 0; n < s.Count; n++) reach = Math.Max(reach, 1.4 * Math.Abs(s.Nodes[end, n][Param.Radius]));
             if (symmetry.MirrorsX)
-                Line(ToScreen(tank.ToWorld(s.Center(end) + new V3(0, 0, -reach))), ToScreen(tank.ToWorld(s.Center(end) + new V3(0, 0, reach))), Color.cyan, 2);
+                Line(ToScreen(tank.ToWorld(s.Center(end) + new V3(0, 0, -reach))), ToScreen(tank.ToWorld(s.Center(end) + new V3(0, 0, reach))), Color.cyan, 1.5f, 0.5f);
             if (symmetry.MirrorsZ)
-                Line(ToScreen(tank.ToWorld(s.Center(end) + new V3(-reach, 0, 0))), ToScreen(tank.ToWorld(s.Center(end) + new V3(reach, 0, 0))), Color.cyan, 2);
+                Line(ToScreen(tank.ToWorld(s.Center(end) + new V3(-reach, 0, 0))), ToScreen(tank.ToWorld(s.Center(end) + new V3(reach, 0, 0))), Color.cyan, 1.5f, 0.5f);
+
+            // A look at the handles a point would get when clicked.
+            if (hover != null && hover.Value.kind == Kind.Node)
+            {
+                int before = handles.Count;
+                bool shown = handles.Exists(h => h.kind != Kind.Node && h.kind != Kind.Center && h.end == hover.Value.end && h.node == hover.Value.node);
+                if (!shown) AddPointHandles(hover.Value.end, hover.Value.node);
+                for (int i = before; i < handles.Count; i++)
+                {
+                    Line(handles[i].root, handles[i].screen, ColorOf(handles[i].kind), 1.5f, HandleOpacity * 0.4f);
+                    Dot(handles[i].kind, handles[i].screen, 6, ColorOf(handles[i].kind), 0.4f);
+                }
+                handles.RemoveRange(before, handles.Count - before);
+            }
 
             // Yellow: not selected, but changed along with the selection by symmetry or linked ends.
             List<int> targets = Ids(Targets(linkEnds));
+            // Lines first, so that no line crosses a dot.
+            foreach (Handle h in handles)
+            {
+                if (h.kind == Kind.Node) continue;
+                bool idle = h.kind == Kind.Center && h.end != end;
+                Line(h.root, h.screen, ColorOf(h.kind), h.kind == Kind.Center && !idle ? 4 : 2, HandleOpacity * (h.far || idle ? 0.5f : 1));
+            }
             foreach (Handle h in handles)
             {
                 int id = Shape.Id(h.end, h.node);
-                bool selected = selection.Contains(id) && h.kind != Kind.Center;
-                Color c = selected ? Color.green : targets.Contains(id) && h.kind == Kind.Node ? Color.yellow : Color.red;
-                if (h.kind == Kind.In || h.kind == Kind.Out || h.kind == Kind.Flare)
+                Color c = ColorOf(h.kind);
+                float size = 9, strength = h.far ? 0.45f : 1;
+                if (h.kind == Kind.Node)
                 {
-                    Line(ToScreen(tank.ToWorld(s.NodePos(h.end, h.node))), h.screen, selected ? Color.green : new Color(0.5f, 0, 0), 2, HandleOpacity);
-                    Dot(h.screen, 7, c);
+                    if (selection.Contains(id)) { c = SelectedColor; size = id == primary ? 14 : 11; strength = 1; }
+                    else if (targets.Contains(id)) c = PartnerColor;
+                    else if (h.end != end) { size = 7; strength *= 0.7f; }
                 }
-                else if (h.kind == Kind.Center)
-                {
-                    Color bar = gimbalKind == Kind.Center && h.end == end ? Color.yellow : Color.red;
-                    Line(h.root, h.screen, bar, 7, HandleOpacity);
-                    Dot(h.screen, 13, bar);
-                }
-                else Dot(h.screen, id == primary && selected ? 13 : 10, c);
-                // The handle picked for the gimbal is ringed in white.
-                if (h.kind == gimbalKind && id == primary && h.kind != Kind.Node && h.kind != Kind.Center)
-                {
-                    Dot(h.screen, 11, Color.white);
-                    Dot(h.screen, 7, Color.green);
-                }
+                else if (h.kind == Kind.Center) { size = h.end == end ? 12 : 8; strength = h.end == end ? 1 : 0.5f; }
+                // White ring: what is under the mouse, being dragged, or moved by the gimbal.
+                bool active = Same(hover, h) || Same(drag, h) || Settings.Gimbal && h.kind == gimbalKind && h.kind != Kind.Node
+                    && h.end == end && (h.kind == Kind.Center || h.node == node);
+                if (active) { Dot(h.kind, h.screen, size + 7, Color.white, 1); strength = 1; }
+                Dot(h.kind, h.screen, size, c, strength);
             }
+            if (Settings.Gimbal) DrawGimbal(s);
+            DrawLabel(s);
+        }
 
-            if (!Settings.Gimbal) return;
+        static bool Same(Handle? a, Handle b) =>
+            a != null && a.Value.kind == b.kind && a.Value.end == b.end && (b.kind == Kind.Center || a.Value.node == b.node);
+
+        void Outline(Shape s, int e)
+        {
+            int steps = Math.Max(3, 48 / s.Count);
+            V3[] ring = s.Ring(e, steps);
+            Camera cam = Cam;
+            for (int i = 0; i < ring.Length; i++)
+            {
+                if (i % (steps + 1) == steps) continue;      // the next segment starts where this one ends
+                Vector3 a = tank.ToWorld(ring[i]), b = tank.ToWorld(ring[i + 1]);
+                if (cam.WorldToScreenPoint(a).z > 0 && cam.WorldToScreenPoint(b).z > 0)
+                    Line(ToScreen(a), ToScreen(b), Color.white, 1.5f, HandleOpacity * 0.6f);
+            }
+        }
+
+        void DrawGimbal(Shape s)
+        {
             if (gimbalKind == Kind.Node && selection.Count > 0)
                 Line(ToScreen(tank.ToWorld(s.NodePos(end, node))), ToScreen(GimbalOrigin()), Color.white, 1);
             for (int axis = 0; axis < 3; axis++)
             {
                 Vector2 a, b;
-                if (!Arrow(axis, out a, out b)) continue;
+                if (dragAxis >= 0 && axis != dragAxis || !Arrow(axis, out a, out b)) continue;
                 Color c = axis == dragAxis ? Color.yellow : axis == 0 ? Color.red : axis == 1 ? Color.green : new Color(0.2f, 0.4f, 1);
                 Line(a, b, c, 4);
                 // Arrow head.
@@ -622,13 +782,84 @@ namespace ProceduralShapes
             }
         }
 
+        // Beside the mouse: what is under it, or the values being dragged.
+        void DrawLabel(Shape s)
+        {
+            string label = "";
+            if (Busy)
+            {
+                Kind kind = drag != null ? drag.Value.kind : gimbalKind;
+                Node n = s.Nodes[end, node];
+                if (dragAxis == 1 && (kind == Kind.Node || kind == Kind.Center)) label = "Length " + Number(s.Length) + " m";
+                else if (kind == Kind.Center) label = "Offset X " + Number(s.OffX[end]) + "  Z " + Number(s.OffZ[end]) + " m";
+                else if (kind == Kind.Node) label = "Radius " + Number(n[Param.Radius]) + "  Sideways " + Number(n[Param.Slide]) + " m";
+                else if (kind == Kind.Flare) label = "Tilt " + Degrees(n[Param.Flare]) + "  Length " + Number(n[Param.FlareLength]);
+                else
+                {
+                    double length = n[kind == Kind.In ? Param.InLength : Param.OutLength];
+                    label = "Length " + Number(length) + (length >= Shape.MaxHandle ? " (longest)" : "")
+                        + "  Angle " + Degrees(n[kind == Kind.In ? Param.InAngle : Param.OutAngle]);
+                }
+                if (!Snapping) label += "\nCtrl: round values";
+            }
+            else if (hover != null)
+            {
+                Handle h = hover.Value;
+                string where = h.end == 1 ? "top end" : "bottom end";
+                label = h.kind == Kind.Node ? "Point " + (h.node + 1) + ", " + where
+                    : h.kind == Kind.Center ? "Shift the whole " + where
+                    : h.kind == Kind.Flare ? "Side curve of point " + (h.node + 1)
+                    : "Outline curve of point " + (h.node + 1);
+            }
+            if (label.Length == 0 || tipStyle == null) return;
+            Vector2 at = Event.current.mousePosition, size = tipStyle.CalcSize(new GUIContent(label));
+            GUI.Label(new Rect(Mathf.Min(at.x + 18, Screen.width - size.x - 12), Mathf.Max(0, at.y - size.y - 14), size.x + 8, size.y + 4), label, tipStyle);
+        }
+
+        static string Number(double v) => v.ToString("0.00", CultureInfo.InvariantCulture);
+        static string Degrees(double v) => v.ToString("0", CultureInfo.InvariantCulture) + "\u00B0";
+
         static float HandleOpacity => Settings.Opacity / 100;
 
-        static void Dot(Vector2 p, float size, Color c)
+        // Each kind has its own shape as well as its own colour: round points and curve handles,
+        // diamonds for the side curves, a square for the end centre.
+        static Texture2D disc, diamond, square;
+
+        static Texture2D DotTexture(Kind kind)
         {
-            c.a = HandleOpacity;
+            if (disc == null)
+            {
+                disc = Draw((x, y) => Mathf.Sqrt(x * x + y * y));
+                diamond = Draw((x, y) => Mathf.Abs(x) + Mathf.Abs(y));
+                square = Draw((x, y) => Mathf.Max(Mathf.Abs(x), Mathf.Abs(y)) * 1.15f);
+            }
+            return kind == Kind.Flare ? diamond : kind == Kind.Center ? square : disc;
+        }
+
+        // White inside, a dark rim that stands out against bright parts, soft edges.
+        static Texture2D Draw(Func<float, float, float> distance)
+        {
+            const int size = 32;
+            var texture = new Texture2D(size, size, TextureFormat.ARGB32, false);
+            var pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float d = distance((x + 0.5f) * 2 / size - 1, (y + 0.5f) * 2 / size - 1);
+                    float white = Mathf.Clamp01((0.78f - d) * 10), alpha = Mathf.Clamp01((1 - d) * 8);
+                    pixels[y * size + x] = new Color(white, white, white, alpha);
+                }
+            texture.SetPixels(pixels);
+            texture.Apply();
+            return texture;
+        }
+
+        static void Dot(Kind kind, Vector2 p, float size, Color c, float strength)
+        {
+            size *= kind == Kind.Flare ? 1.45f : 1.2f;     // room for the rim
+            c.a = HandleOpacity * strength;
             GUI.color = c;
-            GUI.DrawTexture(new Rect(p.x - size / 2, p.y - size / 2, size, size), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(p.x - size / 2, p.y - size / 2, size, size), DotTexture(kind));
             GUI.color = Color.white;
         }
 

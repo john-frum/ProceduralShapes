@@ -10,29 +10,32 @@ namespace ProceduralShapes
     // The window (full and compact tabs), its actions, and the keyboard shortcuts.
     public partial class ShapeEditor
     {
-        const float FullWidth = 440, CompactWidth = 270;
+        const float FullWidth = 440, CompactWidth = 292;
         const string Control = "PPS_";          // prefix of our text boxes
         string tooltip = "", layout = "";
         bool unfocus, typing, ownFocus, opacityChanged;
         // What the window's set of controls depends on. Fixed at each Layout event, because
         // IMGUI requires the same controls in the click or repaint event that follows.
         bool viewCompact, viewSingle, viewHollow, viewNeighbour, viewMessage;
+        string viewFolded = "";
+        int settling;
         Symmetry viewMode;
         int viewCount;
         static readonly Dictionary<string, Texture2D> icons = new Dictionary<string, Texture2D>();
-        GUIStyle iconStyle, smallStyle, tipStyle;
+        GUIStyle iconStyle, smallStyle, smallLabel, headerStyle, tipStyle;
 
         // ---- actions, shared by both tabs and the shortcuts ----
 
         void Undo() { if (history.CanUndo) Load(history.Undo()); }
         void Redo() { if (history.CanRedo) Load(history.Redo()); }
-        void CopyShape() { clipboard = tank.Shape.Serialize(); message = "Shape copied"; }
+        void CopyShape() { clipboard = tank.Shape.Serialize(); Say("Shape copied"); }
         void PasteShape() { if (clipboard != null) Load(clipboard); }
         void ToggleGimbal() { Settings.Gimbal = !Settings.Gimbal; Settings.Save(); }
-        void ToggleShowAll() { Settings.ShowAll = !Settings.ShowAll; Settings.Save(); }
+        void ToggleShowAll() { Settings.ShowAll = !Settings.ShowAll; hidden = false; Settings.Save(); }
+        void ToggleHidden() { hidden = !hidden; }
         void ToggleRightClick() { Settings.OpenOnRightClick = !Settings.OpenOnRightClick; Settings.Save(); }
         void SwitchTab() { Settings.Compact = !Settings.Compact; Settings.Save(); tooltip = ""; }
-        void CloseEditor() { tank = null; openId = 0; tooltip = ""; }
+        void CloseEditor() { tank = null; openId = 0; tooltip = ""; hidden = false; }
 
         void SetEnd(int newEnd)
         {
@@ -86,42 +89,56 @@ namespace ProceduralShapes
 
         void SetHandleMode(HandleMode mode)
         {
-            tank.Shape.SetMode(Ids(Targets(linkEnds)), mode);
+            tank.Shape.SetMode(Ids(Targets(linkEnds)), mode, symmetry);
             text.Clear();
             Commit();
         }
 
-        void Match(bool curvature)
+        // Fits this end to the neighbour. The number of points stays as it is.
+        void Match(bool size, bool curvature)
         {
             int otherEnd;
             ModuleShapedTank other = tank.Neighbour(end, out otherEnd);
-            if (other == null) { message = "No procedural shape part on this end"; return; }
+            if (other == null) { Say("No procedural shape part on this end"); return; }
             Shape s = tank.Shape;
+            if (size) s.MatchSize(end, other.Shape, otherEnd, tank.MapFrom(other));
             if (curvature) s.MatchCurvature(end, other.Shape, otherEnd, tank.MapFrom(other));
-            else
-            {
-                s.MatchSize(end, other.Shape, otherEnd, tank.MapFrom(other));
-                Reselect(Shape.Id(end, node < s.Count ? node : 0));
-            }
             // Otherwise the next edit would copy this end onto the other one.
             linkEnds = false;
+            text.Clear();
+            Commit();
+            if (s.Count < other.Shape.Count) Say("Matched with " + s.Count + " points; the other part has " + other.Shape.Count);
+        }
+
+        void ApplyProfile(Profile profile)
+        {
+            for (int e = 0; e < 2; e++) if (linkEnds || e == end) tank.Shape.ApplyProfile(e, profile);
             text.Clear();
             Commit();
         }
 
         void CopyOpposite(MirrorPlane plane)
         {
-            if (selection.Count == 0) { message = "Select a point first"; return; }
+            if (selection.Count == 0) { Say("Select a point first"); return; }
             int written = tank.Shape.MirrorToOpposite(selection, primary, plane, linkEnds);
-            message = written > 0 ? "" : "The selected point is on the mirror line, so it has no opposite";
-            if (written == 0) return;
+            if (written == 0) { Say("The selected point is on the mirror line, so it has no opposite"); return; }
+            text.Clear();
+            Commit();
+        }
+
+        void RestoreSymmetry(MirrorPlane plane)
+        {
+            bool chosen = selection.Count > 0 && (plane == MirrorPlane.X
+                ? Math.Abs(Math.Cos(tank.Shape.Angle(node))) : Math.Abs(Math.Sin(tank.Shape.Angle(node)))) > 1e-6;
+            tank.Shape.RestoreSymmetry(plane, chosen ? node : -1);
+            Say("Symmetric across " + plane + (chosen ? ", like the side of point " + (node + 1) : ", halfway between both sides"));
             text.Clear();
             Commit();
         }
 
         void CopyRadial()
         {
-            if (selection.Count == 0) { message = "Select a point first"; return; }
+            if (selection.Count == 0) { Say("Select a point first"); return; }
             tank.Shape.CopyToAll(primary, linkEnds);
             text.Clear();
             Commit();
@@ -171,12 +188,12 @@ namespace ProceduralShapes
             Shape s = tank.Shape;
             var list = new List<Field>
             {
-                F("Length", "length", s.Length, tank.minLength, Math.Min(10, tank.maxLength), v =>
+                F("Length", "length", s.Length, tank.minLength, Math.Min(10, tank.LengthLimit), v =>
                 {
                     s.Length = Math.Max(tank.minLength, Math.Min(tank.maxLength, v));
                     Commit();
                 }),
-                F("Diameter", "diameter", s.Nodes[end, node][Param.Radius] * 2, 0, 10, SetDiameter)
+                F("Diameter", "diameter", s.Nodes[end, node][Param.Radius] * 2, 0, Math.Min(10, CareerLimits.Diameter), SetDiameter)
             };
             if (viewHollow)
                 list.Add(F("Wall thickness", "wall", s.Wall[end], 0.01, 1, v =>
@@ -210,12 +227,16 @@ namespace ProceduralShapes
         {
             PointField("Node radius", "radius", Param.Radius, 0, 5),
             PointField("Sideways", "slide", Param.Slide, -3, 3),
-            PointField("In length", "in-length", Param.InLength, 0, 2),
-            PointField("In angle", "in-angle", Param.InAngle, -75, 75),
-            PointField("Out length", "out-length", Param.OutLength, 0, 2),
-            PointField("Out angle", "out-angle", Param.OutAngle, -75, 75),
+            PointField("In length", "in-length", Param.InLength, 0, Shape.MaxHandle),
+            PointField("In angle", "in-angle", Param.InAngle, -Shape.MaxAngle, Shape.MaxAngle),
+            PointField("Out length", "out-length", Param.OutLength, 0, Shape.MaxHandle),
+            PointField("Out angle", "out-angle", Param.OutAngle, -Shape.MaxAngle, Shape.MaxAngle),
             PointField("Side tilt", "tilt", Param.Flare, -85, 85),
-            PointField("Side handle", "side-handle", Param.FlareLength, 0, 1),
+            PointField("Side handle", "side-handle", Param.FlareLength, 0, 1)
+        };
+
+        List<Field> OffsetFields() => new List<Field>
+        {
             F("Offset X", "offset-x", tank.Shape.OffX[end], -3, 3, v => { tank.Shape.OffX[end] = v; Commit(); }),
             F("Offset Z", "offset-z", tank.Shape.OffZ[end], -3, 3, v => { tank.Shape.OffZ[end] = v; Commit(); })
         };
@@ -282,9 +303,18 @@ namespace ProceduralShapes
         {
             const string tip = "Opacity of the nodes and handles";
             GUILayout.BeginHorizontal();
-            if (compact) GUILayout.Label(Content("opacity", "Opacity", tip), GUIStyle.none, GUILayout.Width(24), GUILayout.Height(24));
-            else GUILayout.Label(new GUIContent("Handle opacity", tip), GUILayout.Width(128));
-            float opacity = Mathf.Round(GUILayout.HorizontalSlider(Settings.Opacity, 0, 100, GUILayout.Width(compact ? 157 : 188)));
+            string key = Settings.Hint("hideHandles");
+            if (compact)
+            {
+                if (Icon("hide", (hidden ? "Show" : "Hide") + " all nodes and handles" + key, hidden)) ToggleHidden();
+                GUILayout.Label(Content("opacity", "Opacity", tip), GUIStyle.none, GUILayout.Width(24), GUILayout.Height(24));
+            }
+            else
+            {
+                if (GUILayout.Button((hidden ? "Show handles" : "Hide handles") + key, GUILayout.Width(140))) ToggleHidden();
+                GUILayout.Label(new GUIContent("Opacity", tip), GUILayout.Width(52));
+            }
+            float opacity = Mathf.Round(GUILayout.HorizontalSlider(Settings.Opacity, 0, 100, GUILayout.Width(compact ? 120 : 140)));
             GUILayout.Label(opacity.ToString("0") + "%", GUILayout.Width(45));
             GUILayout.EndHorizontal();
             if (opacity == Settings.Opacity) return;
@@ -292,12 +322,31 @@ namespace ProceduralShapes
             opacityChanged = true;
         }
 
-        // Greyed out while no point is selected, except the offsets, which belong to the end.
+        // A heading that folds its section away. The choice is remembered.
+        bool Section(string name, string title)
+        {
+            bool open = !viewFolded.Contains("," + name + ",");
+            if (GUILayout.Button(new GUIContent((open ? "-  " : "+  ") + title, open ? "" : "Click to open"), headerStyle, GUILayout.Height(20)))
+            {
+                if (!Settings.Folded.Remove(name)) Settings.Folded.Add(name);
+                Settings.Save();
+            }
+            return open;
+        }
+
+        string EndName => linkEnds ? "both ends" : end == 0 ? "bottom end" : "top end";
+
+        string PointTitle => selection.Count == 0 ? "Point values: click a point"
+            : selection.Count == 1 ? "Point " + (node + 1) + " values" : "Values of " + selection.Count + " points";
+
+        // Greyed out while no point is selected.
         void PointRows(bool compact)
         {
+            bool onMirror = symmetry.Mode == Symmetry.Mirror && tank.Shape.OnMirror(node, symmetry);
             foreach (Field f in PointFields())
             {
-                GUI.enabled = selection.Count > 0 || f.Name.StartsWith("Offset");
+                // A point on the mirror line cannot leave it sideways.
+                GUI.enabled = selection.Count > 0 && !(onMirror && f.Name == "Sideways");
                 Row(f, compact);
             }
             GUI.enabled = true;
@@ -320,85 +369,124 @@ namespace ProceduralShapes
 
         // ---- full tab ----
 
+        // Both tabs have the same sections in the same order, from the whole part down to one point.
         void FullPanel()
         {
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Undo")) Undo();
             if (GUILayout.Button("Redo")) Redo();
-            if (GUILayout.Button("Copy shape")) CopyShape();
-            if (GUILayout.Button("Paste shape")) PasteShape();
+            if (GUILayout.Button(new GUIContent("Copy", "Copy the whole shape"))) CopyShape();
+            if (GUILayout.Button(new GUIContent("Paste", "Paste the copied shape onto this part"))) PasteShape();
+            if (GUILayout.Button(new GUIContent("Reset", "Back to a plain cylinder"))) ResetShape();
+            if (GUILayout.Button("Close")) CloseEditor();
             GUILayout.EndHorizontal();
+            if (tank == null) return;
+            GUILayout.Label(summary);
 
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Toggle(Settings.Gimbal, "Move gimbal" + Settings.Hint("gimbal")) != Settings.Gimbal) ToggleGimbal();
-            if (GUILayout.Toggle(Settings.ShowAll, "Show all nodes and handles" + Settings.Hint("showAll")) != Settings.ShowAll) ToggleShowAll();
-            GUILayout.EndHorizontal();
-            if (GUILayout.Toggle(Settings.OpenOnRightClick, "Open on right-click") != Settings.OpenOnRightClick) ToggleRightClick();
-            OpacityRow(false);
-
-            GUILayout.Label("Point symmetry" + Settings.Hint("symmetry"));
-            symmetry.Mode = (Symmetry)GUILayout.Toolbar((int)symmetry.Mode, new[] { "Off", "Radial", "Mirror" });
-            if (viewMode == Symmetry.Mirror)
-                symmetry.Plane = (MirrorPlane)GUILayout.Toolbar((int)symmetry.Plane, new[] { "X", "Z", "X + Z" });
-            else if (viewMode == Symmetry.Radial)
+            if (Section("view", "View"))
             {
-                if (!viewSingle) GUILayout.Label("Selected points move together around the centre");
-                else
-                {
-                    var orders = Orders();
-                    int index = Math.Max(0, orders.IndexOf(symmetry.Order));
-                    symmetry.Order = orders[GUILayout.Toolbar(index, orders.ConvertAll(k => k + "x").ToArray())];
-                }
-            }
-            linkEnds = GUILayout.Toggle(linkEnds, "Same cross-section at both ends" + Settings.Hint("linkEnds"));
-
-            foreach (Field f in SizeFields()) Row(f, false);
-            bool hollow = GUILayout.Toggle(tank.Shape.Hollow, "Hollow");
-            if (hollow != tank.Shape.Hollow) SetHollow(hollow);
-
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Points per end: " + tank.Shape.Count);
-            if (GUILayout.Button("-", GUILayout.Width(40))) ChangeCount(-2);
-            if (GUILayout.Button("+", GUILayout.Width(40))) ChangeCount(2);
-            GUILayout.EndHorizontal();
-
-            int newEnd = GUILayout.Toolbar(end, new[] { "Bottom end", "Top end" });
-            SetEnd(newEnd);
-            if (viewNeighbour)
-            {
-                string name = end == 0 ? "bottom" : "top";
+                OpacityRow(false);
                 GUILayout.BeginHorizontal();
-                if (GUILayout.Button("Match " + name + " size")) Match(false);
-                if (GUILayout.Button("Match " + name + " curvature")) Match(true);
+                if (GUILayout.Toggle(Settings.Gimbal, "Move gimbal" + Settings.Hint("gimbal")) != Settings.Gimbal) ToggleGimbal();
+                if (GUILayout.Toggle(Settings.ShowAll, new GUIContent("All handles" + Settings.Hint("showAll"), "Show the handles of every point, from every angle")) != Settings.ShowAll) ToggleShowAll();
+                if (GUILayout.Toggle(Settings.OpenOnRightClick, "Open on right-click") != Settings.OpenOnRightClick) ToggleRightClick();
                 GUILayout.EndHorizontal();
             }
 
-            GUILayout.Label(selection.Count + " selected (Shift or Ctrl+click for more)");
-            PointGrid(40);
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Select all")) SelectAll();
-            if (GUILayout.Button("Select one")) SelectOnly(primary);
-            GUILayout.EndHorizontal();
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Copy to X opposite")) CopyOpposite(MirrorPlane.X);
-            if (GUILayout.Button("Copy to Z opposite")) CopyOpposite(MirrorPlane.Z);
-            GUILayout.EndHorizontal();
-            if (GUILayout.Button("Copy to all radially")) CopyRadial();
+            if (Section("size", "Size"))
+            {
+                bool hollow = GUILayout.Toggle(tank.Shape.Hollow, "Hollow");
+                if (hollow != tank.Shape.Hollow) SetHollow(hollow);
+                foreach (Field f in SizeFields()) Row(f, false);
+            }
 
-            var mode = tank.Shape.Nodes[end, node].mode;
-            var newMode = (HandleMode)GUILayout.Toolbar((int)mode, new[] { "Mirrored", "Aligned", "Broken" });
-            if (newMode != mode) SetHandleMode(newMode);
-            PointRows(false);
+            if (Section("symmetry", "Symmetry"))
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(new GUIContent("While editing:", "Other points follow the one you move" + Settings.Hint("symmetry")), GUILayout.Width(100));
+                symmetry.Mode = (Symmetry)GUILayout.Toolbar((int)symmetry.Mode, new[] { "Off", "Radial", "Mirror" });
+                GUILayout.EndHorizontal();
+                if (viewMode != Symmetry.Off)
+                {
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label("", GUILayout.Width(100));
+                    if (viewMode == Symmetry.Mirror)
+                        symmetry.Plane = (MirrorPlane)GUILayout.Toolbar((int)symmetry.Plane, new[] { "X", "Z", "X + Z" });
+                    else if (!viewSingle) GUILayout.Label("The selected points move together");
+                    else
+                    {
+                        var orders = Orders();
+                        int index = Math.Max(0, orders.IndexOf(symmetry.Order));
+                        symmetry.Order = orders[GUILayout.Toolbar(index, orders.ConvertAll(k => k + "x").ToArray())];
+                    }
+                    GUILayout.EndHorizontal();
+                }
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Restore:", GUILayout.Width(100));
+                if (GUILayout.Button(new GUIContent("X symmetry", RestoreTip))) RestoreSymmetry(MirrorPlane.X);
+                if (GUILayout.Button(new GUIContent("Z symmetry", RestoreTip))) RestoreSymmetry(MirrorPlane.Z);
+                GUILayout.EndHorizontal();
+            }
 
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Straight sides")) Straighten();
-            if (GUILayout.Button(end == 0 ? "Nose cone (bottom end)" : "Nose cone (top end)")) NoseCone();
-            GUILayout.EndHorizontal();
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Reset")) ResetShape();
-            if (GUILayout.Button("Close")) CloseEditor();
-            GUILayout.EndHorizontal();
+            if (Section("end", "End shape: " + EndName))
+            {
+                SetEnd(GUILayout.Toolbar(end, new[] { "Bottom end", "Top end" }));
+                linkEnds = GUILayout.Toggle(linkEnds, "Same cross-section at both ends" + Settings.Hint("linkEnds"));
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(new GUIContent("Outline:", "Ready-made cross-sections. Width and number of points stay the same"), GUILayout.Width(100));
+                if (GUILayout.Button("Round")) ApplyProfile(Profile.Round);
+                if (GUILayout.Button("Oval")) ApplyProfile(Profile.Oval);
+                if (GUILayout.Button("Box")) ApplyProfile(Profile.Box);
+                if (GUILayout.Button("Flat side")) ApplyProfile(Profile.FlatSide);
+                GUILayout.EndHorizontal();
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Side walls:", GUILayout.Width(100));
+                if (GUILayout.Button("Straight")) Straighten();
+                if (GUILayout.Button(end == 0 ? "Nose cone at bottom" : "Nose cone at top")) NoseCone();
+                GUILayout.EndHorizontal();
+                if (viewNeighbour)
+                {
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label(new GUIContent("Match part:", "Fit this end to the part attached to it"), GUILayout.Width(100));
+                    if (GUILayout.Button("Size")) Match(true, false);
+                    if (GUILayout.Button("Curvature")) Match(false, true);
+                    if (GUILayout.Button("Both")) Match(true, true);
+                    GUILayout.EndHorizontal();
+                }
+                foreach (Field f in OffsetFields()) Row(f, false);
+            }
+
+            if (Section("points", "Points: " + selection.Count + " selected"))
+            {
+                PointGrid(40);
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button(new GUIContent("All", "Select all points of this end"))) SelectAll();
+                if (GUILayout.Button(new GUIContent("One", "Back to one point. Shift or Ctrl+click adds points"))) SelectOnly(primary);
+                GUILayout.Label("Per end: " + tank.Shape.Count, GUILayout.Width(80));
+                if (GUILayout.Button(new GUIContent("-", "Fewer points"), GUILayout.Width(40))) ChangeCount(-2);
+                if (GUILayout.Button(new GUIContent("+", "More points"), GUILayout.Width(40))) ChangeCount(2);
+                GUILayout.EndHorizontal();
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Copy point to:", GUILayout.Width(100));
+                if (GUILayout.Button("X opposite")) CopyOpposite(MirrorPlane.X);
+                if (GUILayout.Button("Z opposite")) CopyOpposite(MirrorPlane.Z);
+                if (GUILayout.Button("All radially")) CopyRadial();
+                GUILayout.EndHorizontal();
+            }
+
+            if (Section("values", PointTitle))
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(new GUIContent("Handles:", "Mirrored: same length on both sides\nAligned: own lengths\nBroken: a sharp corner"), GUILayout.Width(100));
+                var mode = tank.Shape.Nodes[end, node].mode;
+                var newMode = (HandleMode)GUILayout.Toolbar((int)mode, new[] { "Mirrored", "Aligned", "Broken" });
+                if (newMode != mode) SetHandleMode(newMode);
+                GUILayout.EndHorizontal();
+                PointRows(false);
+            }
         }
+
+        const string RestoreTip = "Make the whole part the same on both sides again.\nThe side of the selected point is kept";
 
         // ---- compact tab ----
 
@@ -443,72 +531,113 @@ namespace ProceduralShapes
             GUILayout.BeginHorizontal();
             if (Icon("undo", "Undo (Ctrl+Z)")) Undo();
             if (Icon("redo", "Redo (Ctrl+Y)")) Redo();
-            if (Icon("copy", "Copy shape")) CopyShape();
-            if (Icon("paste", "Paste shape")) PasteShape();
-            if (Icon("gimbal", "Move gimbal" + Settings.Hint("gimbal"), Settings.Gimbal)) ToggleGimbal();
-            if (Icon("showall", "Show all nodes and handles" + Settings.Hint("showAll"), Settings.ShowAll)) ToggleShowAll();
-            if (Icon("rightclick", "Open this panel on right-click", Settings.OpenOnRightClick)) ToggleRightClick();
+            GUILayout.Space(8);
+            if (Icon("copy", "Copy the whole shape")) CopyShape();
+            if (Icon("paste", "Paste the copied shape onto this part")) PasteShape();
+            GUILayout.Space(8);
+            if (Icon("reset", "Reset to a plain cylinder")) ResetShape();
+            GUILayout.FlexibleSpace();
             if (Icon("close", "Close" + Settings.Hint("open"))) CloseEditor();
             GUILayout.EndHorizontal();
             if (tank == null) return;
-            OpacityRow(true);
+            GUILayout.Label(summary, smallLabel);
 
-            string key = Settings.Hint("symmetry");
-            GUILayout.BeginHorizontal();
-            if (Icon("sym-off", "Point symmetry off" + key, symmetry.Mode == Symmetry.Off)) symmetry.Mode = Symmetry.Off;
-            if (Icon("sym-radial", "Radial symmetry" + key, symmetry.Mode == Symmetry.Radial)) symmetry.Mode = Symmetry.Radial;
-            if (Icon("sym-mirror", "Mirror symmetry" + key, symmetry.Mode == Symmetry.Mirror)) symmetry.Mode = Symmetry.Mirror;
-            GUILayout.Space(8);
-            if (viewMode == Symmetry.Mirror)
+            if (Section("view", "View"))
             {
-                if (Icon("mirror-x", "Mirror across X", symmetry.Plane == MirrorPlane.X)) symmetry.Plane = MirrorPlane.X;
-                if (Icon("mirror-z", "Mirror across Z", symmetry.Plane == MirrorPlane.Z)) symmetry.Plane = MirrorPlane.Z;
-                if (Icon("mirror-xz", "Mirror across X and Z", symmetry.Plane == MirrorPlane.Both)) symmetry.Plane = MirrorPlane.Both;
+                OpacityRow(true);
+                GUILayout.BeginHorizontal();
+                if (Icon("gimbal", "Move gimbal" + Settings.Hint("gimbal"), Settings.Gimbal)) ToggleGimbal();
+                if (Icon("showall", "Show the handles of every point, from every angle" + Settings.Hint("showAll"), Settings.ShowAll)) ToggleShowAll();
+                if (Icon("rightclick", "Open this panel on right-click", Settings.OpenOnRightClick)) ToggleRightClick();
+                GUILayout.EndHorizontal();
             }
-            else if (viewMode == Symmetry.Radial && viewSingle)
-                foreach (int order in Orders())
-                    if (GUILayout.Toggle(symmetry.Order == order, new GUIContent(order + "x", order + " copies around the centre"),
-                        smallStyle, GUILayout.Width(30), GUILayout.Height(28))) symmetry.Order = order;
-            GUILayout.EndHorizontal();
 
-            GUILayout.BeginHorizontal();
-            if (Icon("end-bottom", "Edit bottom end" + Settings.Hint("switchEnd"), end == 0)) SetEnd(0);
-            if (Icon("end-top", "Edit top end" + Settings.Hint("switchEnd"), end == 1)) SetEnd(1);
-            if (Icon("link", "Same cross-section at both ends" + Settings.Hint("linkEnds"), linkEnds)) linkEnds = !linkEnds;
-            if (Icon("hollow", "Hollow", tank.Shape.Hollow)) SetHollow(!tank.Shape.Hollow);
-            GUILayout.Space(8);
-            if (Icon("minus", "Fewer points" + Settings.Hint("fewerPoints"))) ChangeCount(-2);
-            GUILayout.Label(new GUIContent(tank.Shape.Count.ToString(), "Points per end"), GUILayout.Width(22));
-            if (Icon("plus", "More points" + Settings.Hint("morePoints"))) ChangeCount(2);
-            GUILayout.EndHorizontal();
+            if (Section("size", "Size"))
+            {
+                foreach (Field f in SizeFields()) Row(f, true);
+                GUILayout.BeginHorizontal();
+                if (Icon("hollow", "Hollow", tank.Shape.Hollow)) SetHollow(!tank.Shape.Hollow);
+                GUILayout.EndHorizontal();
+            }
 
-            PointGrid(28);
+            if (Section("symmetry", "Symmetry"))
+            {
+                string key = Settings.Hint("symmetry");
+                GUILayout.BeginHorizontal();
+                if (Icon("sym-off", "Point symmetry off" + key, symmetry.Mode == Symmetry.Off)) symmetry.Mode = Symmetry.Off;
+                if (Icon("sym-radial", "Radial symmetry" + key, symmetry.Mode == Symmetry.Radial)) symmetry.Mode = Symmetry.Radial;
+                if (Icon("sym-mirror", "Mirror symmetry" + key, symmetry.Mode == Symmetry.Mirror)) symmetry.Mode = Symmetry.Mirror;
+                if (viewMode == Symmetry.Mirror)
+                {
+                    GUILayout.FlexibleSpace();
+                    if (Icon("mirror-x", "Mirror across X", symmetry.Plane == MirrorPlane.X)) symmetry.Plane = MirrorPlane.X;
+                    if (Icon("mirror-z", "Mirror across Z", symmetry.Plane == MirrorPlane.Z)) symmetry.Plane = MirrorPlane.Z;
+                    if (Icon("mirror-xz", "Mirror across X and Z", symmetry.Plane == MirrorPlane.Both)) symmetry.Plane = MirrorPlane.Both;
+                }
+                GUILayout.FlexibleSpace();
+                if (Icon("restore-x", "Restore X symmetry\n" + RestoreTip)) RestoreSymmetry(MirrorPlane.X);
+                if (Icon("restore-z", "Restore Z symmetry\n" + RestoreTip)) RestoreSymmetry(MirrorPlane.Z);
+                GUILayout.EndHorizontal();
+                if (viewMode == Symmetry.Radial && viewSingle)
+                {
+                    GUILayout.BeginHorizontal();
+                    foreach (int order in Orders())
+                        if (GUILayout.Toggle(symmetry.Order == order, new GUIContent(order + "x", order + " copies around the centre"),
+                            smallStyle, GUILayout.Width(30), GUILayout.Height(28))) symmetry.Order = order;
+                    GUILayout.EndHorizontal();
+                }
+            }
 
-            GUILayout.BeginHorizontal();
-            if (Icon("select-all", "Select all points, or back to one" + Settings.Hint("selectAll"))) ToggleSelectAll();
-            if (Icon("copy-x", "Copy to the opposite point across X" + Settings.Hint("copyX"))) CopyOpposite(MirrorPlane.X);
-            if (Icon("copy-z", "Copy to the opposite point across Z" + Settings.Hint("copyZ"))) CopyOpposite(MirrorPlane.Z);
-            if (Icon("copy-radial", "Copy to all points radially" + Settings.Hint("copyRadial"))) CopyRadial();
-            GUILayout.Space(8);
-            var mode = tank.Shape.Nodes[end, node].mode;
-            if (Icon("mode-mirrored", "Handles mirrored", mode == HandleMode.Mirrored)) SetHandleMode(HandleMode.Mirrored);
-            if (Icon("mode-aligned", "Handles aligned: same direction, own lengths", mode == HandleMode.Aligned)) SetHandleMode(HandleMode.Aligned);
-            if (Icon("mode-broken", "Handles broken: sharp corner", mode == HandleMode.Free)) SetHandleMode(HandleMode.Free);
-            GUILayout.EndHorizontal();
+            if (Section("end", "End shape: " + EndName))
+            {
+                GUILayout.BeginHorizontal();
+                if (Icon("end-bottom", "Edit bottom end" + Settings.Hint("switchEnd"), end == 0)) SetEnd(0);
+                if (Icon("end-top", "Edit top end" + Settings.Hint("switchEnd"), end == 1)) SetEnd(1);
+                if (Icon("link", "Same cross-section at both ends" + Settings.Hint("linkEnds"), linkEnds)) linkEnds = !linkEnds;
+                GUILayout.FlexibleSpace();
+                GUI.enabled = viewNeighbour;
+                if (Icon("match-size", "Match the attached part's size" + Settings.Hint("matchSize"))) Match(true, false);
+                if (Icon("match-curve", "Match the attached part's curvature" + Settings.Hint("matchCurvature"))) Match(false, true);
+                if (Icon("match-both", "Match the attached part's size and curvature")) Match(true, true);
+                GUI.enabled = true;
+                GUILayout.EndHorizontal();
+                GUILayout.BeginHorizontal();
+                if (Icon("outline-round", "Round outline")) ApplyProfile(Profile.Round);
+                if (Icon("outline-oval", "Oval outline")) ApplyProfile(Profile.Oval);
+                if (Icon("outline-box", "Box outline with rounded corners")) ApplyProfile(Profile.Box);
+                if (Icon("outline-flat", "Round outline with one flat side")) ApplyProfile(Profile.FlatSide);
+                GUILayout.FlexibleSpace();
+                if (Icon("straight", "Straight sides")) Straighten();
+                if (Icon("nose", end == 0 ? "Nose cone on the bottom end" : "Nose cone on the top end")) NoseCone();
+                GUILayout.EndHorizontal();
+                foreach (Field f in OffsetFields()) Row(f, true);
+            }
 
-            GUILayout.BeginHorizontal();
-            GUI.enabled = viewNeighbour;
-            if (Icon("match-size", "Match the attached part's size" + Settings.Hint("matchSize"))) Match(false);
-            if (Icon("match-curve", "Match the attached part's curvature" + Settings.Hint("matchCurvature"))) Match(true);
-            GUI.enabled = true;
-            GUILayout.Space(8);
-            if (Icon("straight", "Straight sides")) Straighten();
-            if (Icon("nose", end == 0 ? "Nose cone on the bottom end" : "Nose cone on the top end")) NoseCone();
-            if (Icon("reset", "Reset the whole shape")) ResetShape();
-            GUILayout.EndHorizontal();
+            if (Section("points", "Points: " + selection.Count + " selected"))
+            {
+                PointGrid(28);
+                GUILayout.BeginHorizontal();
+                if (Icon("select-all", "Select all points, or back to one" + Settings.Hint("selectAll"))) ToggleSelectAll();
+                if (Icon("copy-x", "Copy to the opposite point across X" + Settings.Hint("copyX"))) CopyOpposite(MirrorPlane.X);
+                if (Icon("copy-z", "Copy to the opposite point across Z" + Settings.Hint("copyZ"))) CopyOpposite(MirrorPlane.Z);
+                if (Icon("copy-radial", "Copy to all points radially" + Settings.Hint("copyRadial"))) CopyRadial();
+                GUILayout.FlexibleSpace();
+                if (Icon("minus", "Fewer points" + Settings.Hint("fewerPoints"))) ChangeCount(-2);
+                GUILayout.Label(new GUIContent(tank.Shape.Count.ToString(), "Points per end"), GUILayout.Width(22));
+                if (Icon("plus", "More points" + Settings.Hint("morePoints"))) ChangeCount(2);
+                GUILayout.EndHorizontal();
+            }
 
-            foreach (Field f in SizeFields()) Row(f, true);
-            PointRows(true);
+            if (Section("values", PointTitle))
+            {
+                GUILayout.BeginHorizontal();
+                var mode = tank.Shape.Nodes[end, node].mode;
+                if (Icon("mode-mirrored", "Handles mirrored", mode == HandleMode.Mirrored)) SetHandleMode(HandleMode.Mirrored);
+                if (Icon("mode-aligned", "Handles aligned: same direction, own lengths", mode == HandleMode.Aligned)) SetHandleMode(HandleMode.Aligned);
+                if (Icon("mode-broken", "Handles broken: sharp corner", mode == HandleMode.Free)) SetHandleMode(HandleMode.Free);
+                GUILayout.EndHorizontal();
+                PointRows(true);
+            }
         }
 
         // ---- the window ----
@@ -537,6 +666,9 @@ namespace ProceduralShapes
                 smallStyle = new GUIStyle(GUI.skin.button) { padding = new RectOffset(2, 2, 3, 3) };
                 iconStyle = new GUIStyle(GUI.skin.button) { padding = new RectOffset(2, 2, 2, 2) };
                 tipStyle = new GUIStyle(GUI.skin.box);
+                headerStyle = new GUIStyle(GUI.skin.button) { alignment = TextAnchor.MiddleLeft, fontStyle = FontStyle.Bold, padding = new RectOffset(6, 2, 1, 1) };
+                headerStyle.normal.textColor = headerStyle.hover.textColor = new Color(1, 0.75f, 0.35f);
+                smallLabel = new GUIStyle(GUI.skin.label) { fontSize = 11 };
             }
             if (Event.current.type == EventType.Layout)
             {
@@ -546,19 +678,30 @@ namespace ProceduralShapes
                 viewHollow = tank.Shape.Hollow;
                 viewNeighbour = tank.Neighbour(end, out unused) != null;
                 viewMessage = message.Length > 0;
+                viewFolded = "," + string.Join(",", new List<string>(Settings.Folded).ToArray()) + ",";
                 viewMode = symmetry.Mode;
                 viewCount = tank.Shape.Count;
                 // A GUILayout window never shrinks by itself, so reset its size when the content changes.
                 string now = string.Join(",", new[] { viewCompact.ToString(), viewSingle.ToString(), viewHollow.ToString(),
-                    viewNeighbour.ToString(), viewMessage.ToString(), viewMode.ToString(), viewCount.ToString() });
+                    viewNeighbour.ToString(), viewMessage.ToString(), viewMode.ToString(), viewCount.ToString(), viewFolded, message });
                 if (now != layout)
                 {
                     layout = now;
+                    settling = 4;
                     window.width = viewCompact ? CompactWidth : FullWidth;
                     window.height = 10;
                 }
             }
             window = GUILayout.Window(GetInstanceID(), window, DrawWindow, "Procedural shape", HighLogic.Skin.window);
+            // Part of the title bar always stays within reach.
+            window.x = Mathf.Clamp(window.x, 60 - window.width, Screen.width - 60);
+            window.y = Mathf.Clamp(window.y, 0, Screen.height - 40);
+            // When a section opens near the bottom of the screen, move up to show it.
+            if (settling > 0 && Event.current.type == EventType.Repaint)
+            {
+                settling--;
+                if (window.y + window.height > Screen.height) window.y = Mathf.Max(0, Screen.height - window.height);
+            }
 
             if (tooltip.Length == 0 || tank == null) return;
             Vector2 size = tipStyle.CalcSize(new GUIContent(tooltip));
@@ -617,6 +760,7 @@ namespace ProceduralShapes
             else if (Pressed("tab")) SwitchTab();
             else if (Pressed("gimbal")) ToggleGimbal();
             else if (Pressed("showAll")) ToggleShowAll();
+            else if (Pressed("hideHandles")) ToggleHidden();
             else if (Pressed("symmetry")) symmetry.Mode = (Symmetry)(((int)symmetry.Mode + 1) % 3);
             else if (Pressed("linkEnds")) linkEnds = !linkEnds;
             else if (Pressed("switchEnd")) SetEnd(1 - end);
@@ -628,8 +772,8 @@ namespace ProceduralShapes
             else if (Pressed("copyX")) CopyOpposite(MirrorPlane.X);
             else if (Pressed("copyZ")) CopyOpposite(MirrorPlane.Z);
             else if (Pressed("copyRadial")) CopyRadial();
-            else if (Pressed("matchSize")) Match(false);
-            else if (Pressed("matchCurvature")) Match(true);
+            else if (Pressed("matchSize")) Match(true, false);
+            else if (Pressed("matchCurvature")) Match(false, true);
         }
     }
 }
