@@ -159,6 +159,8 @@ class Tests
             }
             Func<V3, V3> flip = v => new V3(-v.x, v.y, v.z);
             Check(Gap(o, o.Transformed(flip), flip) < 1e-6, "mirrored counterpart of a turned shape " + Gap(o, o.Transformed(flip), flip));
+            M3 aside = M3.Around(new V3(0, 1, 0), 0.3); Func<V3, V3> slant = v => aside.Apply(flip(v));
+            Check(Gap(o, o.Transformed(slant), slant) < 0.04, "counterpart turned by an odd angle " + Gap(o, o.Transformed(slant), slant));
             Func<V3, V3> over = v => new V3(v.x, -v.y, -v.z);
             Check(Gap(o, o.Transformed(over), over) < 1e-6, "upside-down counterpart of a turned shape " + Gap(o, o.Transformed(over), over));
         }

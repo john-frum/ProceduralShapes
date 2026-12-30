@@ -205,7 +205,7 @@ namespace ProceduralShapes
 
         void Update()
         {
-            if (placed != null) { ModuleShapedTank.SyncTree(placed); placed = null; }
+            if (placed != null) { ModuleShapedTank.SyncPlaced(placed); placed = null; }
             Vector2 mouse = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
             TrackPanel(mouse);
             // Saved once the slider is let go, not on every step of the drag.
@@ -299,7 +299,7 @@ namespace ProceduralShapes
 
         void TrackPanel(Vector2 mouse)
         {
-            bool inside = tank != null && (window.Contains(mouse) || cutsOpen && cutWindow.Contains(mouse)), held = false;
+            bool inside = tank != null && (OnScreen(window).Contains(mouse) || cutsOpen && OnScreen(cutWindow).Contains(mouse)), held = false;
             for (int button = 0; button < 3; button++)
             {
                 if (Input.GetMouseButtonDown(button)) pressedInPanel = inside;
@@ -317,6 +317,11 @@ namespace ProceduralShapes
             PlaceBlocker();
         }
 
+        // The panels are drawn scaled, so their own measures are not those of the screen.
+        static Rect OnScreen(Rect r) => new Rect(r.x * Settings.Scale, r.y * Settings.Scale, r.width * Settings.Scale, r.height * Settings.Scale);
+        static float PanelsWide => Screen.width / Settings.Scale;
+        static float PanelsHigh => Screen.height / Settings.Scale;
+
         void PlaceBlocker()
         {
             if (blocker == null)
@@ -330,8 +335,8 @@ namespace ProceduralShapes
                 cutBlockerRect = BlockerArea();
             }
             blocker.SetActive(tank != null);
-            Cover(blockerRect, window);
-            Cover(cutBlockerRect, cutsOpen ? cutWindow : new Rect(0, 0, 0, 0));
+            Cover(blockerRect, OnScreen(window));
+            Cover(cutBlockerRect, cutsOpen ? OnScreen(cutWindow) : new Rect(0, 0, 0, 0));
         }
 
         RectTransform BlockerArea()

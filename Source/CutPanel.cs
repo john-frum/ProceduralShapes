@@ -49,8 +49,8 @@ namespace ProceduralShapes
             cutLayout = "";
             // Beside the main panel, on the side that has room.
             cutWindow.x = window.x + window.width + 8;
-            if (cutWindow.x + CutWidth > Screen.width) cutWindow.x = window.x - CutWidth - 8;
-            cutWindow.x = Mathf.Clamp(cutWindow.x, 0, Mathf.Max(0, Screen.width - CutWidth));
+            if (cutWindow.x + CutWidth > PanelsWide) cutWindow.x = window.x - CutWidth - 8;
+            cutWindow.x = Mathf.Clamp(cutWindow.x, 0, Mathf.Max(0, PanelsWide - CutWidth));
             cutWindow.y = window.y;
             SelectCut(tank.Main.Cuts.Count - 1);
         }
@@ -638,8 +638,8 @@ namespace ProceduralShapes
             if (!viewCuts) return;
             cutWindow.width = CutWidth;
             cutWindow = GUILayout.Window(GetInstanceID() + 2, cutWindow, CutWindow, "Cut panel", HighLogic.Skin.window);
-            cutWindow.x = Mathf.Clamp(cutWindow.x, 60 - cutWindow.width, Screen.width - 60);
-            cutWindow.y = Mathf.Clamp(cutWindow.y, 0, Screen.height - 40);
+            cutWindow.x = Mathf.Clamp(cutWindow.x, 60 - cutWindow.width, PanelsWide - 60);
+            cutWindow.y = Mathf.Clamp(cutWindow.y, 0, PanelsHigh - 40);
         }
 
         void CutWindow(int id)

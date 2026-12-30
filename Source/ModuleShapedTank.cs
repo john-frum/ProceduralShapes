@@ -164,8 +164,10 @@ namespace ProceduralShapes
         // Called by the editor after any change.
         public void ShapeChanged()
         {
-            Apply();
-            SyncSymmetry();
+            // Found first: this part may move when its bottom end does, before its counterparts have.
+            List<Link> links = Links();
+            Apply(true);
+            foreach (Link link in links) link.CopyShape(true);
             GameEvents.onEditorShipModified.Fire(EditorLogic.fetch.ship);
         }
 
@@ -176,59 +178,142 @@ namespace ProceduralShapes
             cutsRead = cutData = CutPart.SerializeAll(cuts);
             CutsVersion++;
             Recut();
-            foreach (Part p in part.symmetryCounterparts)
+            foreach (Link link in Links())
             {
-                var other = p.FindModuleImplementing<ModuleShapedTank>();
-                if (other == null) continue;
-                CopyCuts(other);
-                other.Recut();
+                link.CopyCuts();
+                link.To.Recut();
             }
         }
 
-        void CopyCuts(ModuleShapedTank other)
+        // ---- KSP symmetry ----
+
+        // How a symmetry counterpart gets its shape: from which part, and mirrored or not.
+        class Link
         {
-            if (cutData.Length == 0 || part.symMethod != SymmetryMethod.Mirror) { other.cutData = cutData; return; }
-            System.Func<V3, V3> map = MirrorMap(other);
-            var list = new List<CutPart>();
-            foreach (CutPart c in Cuts) list.AddRange(c.Transformed(map));
-            other.cutData = CutPart.SerializeAll(list);
+            public ModuleShapedTank From, To;
+            public bool Mirrored;
+            public M3 Map;                // directions in From to those in To
+
+            public void CopyShape(bool moveParts)
+            {
+                To.Shape = Mirrored ? From.Shape.Transformed(Map.Apply) : From.Shape.Copy();
+                CopyCuts();
+                To.Apply(moveParts);
+            }
+
+            public void CopyCuts()
+            {
+                if (!Mirrored || From.cutData.Length == 0) { To.cutData = From.cutData; return; }
+                var list = new List<CutPart>();
+                foreach (CutPart c in From.Cuts) list.AddRange(c.Transformed(Map.Apply));
+                To.cutData = CutPart.SerializeAll(list);
+            }
         }
 
-        // Directions in this part to those in its mirrored counterpart.
-        System.Func<V3, V3> MirrorMap(ModuleShapedTank other)
+        // The way from this part to each of its counterparts. In a group of parts placed with symmetry, a pair
+        // inside the group has counterparts in the other group too. Only two parts that really sit
+        // opposite each other are linked, and the shape goes on from there to the others.
+        List<Link> Links()
         {
+            var links = new List<Link>();
+            var known = new List<ModuleShapedTank> { this };
+            var rest = new List<ModuleShapedTank>();
+            foreach (Part p in part.symmetryCounterparts)
+            {
+                var other = p == null ? null : p.FindModuleImplementing<ModuleShapedTank>();
+                if (other != null && other != this && !rest.Contains(other)) rest.Add(other);
+            }
+            while (rest.Count > 0)
+            {
+                Link best = null;
+                float nearest = float.MaxValue;
+                foreach (ModuleShapedTank from in known)
+                    foreach (ModuleShapedTank to in rest)
+                    {
+                        float off;
+                        Link link = Connect(from, to, out off);
+                        if (off < nearest - 1e-3f) { nearest = off; best = link; }
+                    }
+                links.Add(best);
+                known.Add(best.To);
+                rest.Remove(best.To);
+            }
+            return links;
+        }
+
+        // off: how far the second part is from where the symmetry would put the first one.
+        static Link Connect(ModuleShapedTank from, ModuleShapedTank to, out float off)
+        {
+            var link = new Link { From = from, To = to };
+            // The symmetry was applied to these two, or to parts they are attached to.
+            Part a = from.part, b = to.part;
+            while (a.parent != null && b.parent != null && a.parent != b.parent && a.parent.symmetryCounterparts.Contains(b.parent))
+            {
+                a = a.parent;
+                b = b.parent;
+            }
+            link.Mirrored = a.symMethod == SymmetryMethod.Mirror || b.symMethod == SymmetryMethod.Mirror;
+            Vector3 start = from.part.transform.position, end = to.part.transform.position;
+            if (!link.Mirrored)
+            {
+                off = (a.transform.InverseTransformPoint(start) - b.transform.InverseTransformPoint(end)).magnitude;
+                return link;
+            }
             // Mirrored parts sit on opposite sides of the plane, so their offset is its normal.
-            Vector3 normal = other.part.transform.position - part.transform.position;
+            Vector3 middle = (a.transform.position + b.transform.position) * 0.5f, normal = b.transform.position - a.transform.position;
             normal = normal.sqrMagnitude > 1e-6f ? normal.normalized : Vector3.right;
-            return v =>
+            off = (middle + Vector3.Reflect(start - middle, normal) - end).magnitude;
+            System.Func<Vector3, V3> map = v =>
             {
-                Vector3 world = Vector3.Reflect(ModelRoot.TransformDirection(U(v)), normal);
-                Vector3 local = other.ModelRoot.InverseTransformDirection(world);
-                return new V3(local.x, local.y, local.z);
+                Vector3 local = to.ModelRoot.InverseTransformDirection(Vector3.Reflect(from.ModelRoot.TransformDirection(v), normal));
+                return new V3(Whole(local.x), Whole(local.y), Whole(local.z));
             };
+            link.Map = new M3(map(Vector3.right), map(Vector3.up), map(Vector3.forward));
+            return link;
         }
 
-        // Gives the KSP symmetry counterparts this part's shape, mirrored where KSP mirrors the part.
-        public void SyncSymmetry()
+        // Parts are nearly always turned by quarter turns to each other. Keeps rounding errors out of the shape.
+        static double Whole(float v) => System.Math.Abs(v - System.Math.Round(v)) < 1e-3 ? System.Math.Round(v) : v;
+
+        // After KSP placed a part, with everything attached to it: its counterparts are fresh copies and
+        // still have to be mirrored. KSP has put them in place already, so they are not moved along.
+        public static void SyncPlaced(Part top)
         {
-            if (Shape == null) return;
-            foreach (Part p in part.symmetryCounterparts)
+            var parts = new List<Part> { top };
+            for (int i = 0; i < parts.Count; i++) foreach (Part child in parts[i].children) if (child != null) parts.Add(child);
+            var done = new HashSet<ModuleShapedTank>();
+            var copies = new List<KeyValuePair<Part, Part>>();
+            foreach (Part p in parts)
             {
-                var other = p.FindModuleImplementing<ModuleShapedTank>();
-                if (other == null) continue;
-                Shape copy = Shape.Copy();
-                if (part.symMethod == SymmetryMethod.Mirror) copy = Shape.Transformed(MirrorMap(other));
-                CopyCuts(other);
-                other.Shape = copy;
-                other.Apply();
+                var module = p.FindModuleImplementing<ModuleShapedTank>();
+                if (module == null || module.Shape == null || !done.Add(module)) continue;
+                foreach (Link link in module.Links())
+                {
+                    if (!done.Add(link.To)) continue;
+                    link.CopyShape(false);
+                    copies.Add(new KeyValuePair<Part, Part>(link.From.part, link.To.part));
+                }
+            }
+            // Where a joint is closed on the original, close it on the copy as well.
+            foreach (var pair in copies)
+            {
+                Vector3 original, gap;
+                if (!Gap(pair.Key, out original) || !Gap(pair.Value, out gap)) continue;
+                if (original.magnitude > 0.001f || gap.magnitude < 0.005f) continue;
+                pair.Value.transform.position += gap;
+                pair.Value.attPos0 = pair.Value.transform.localPosition;
             }
         }
 
-        public static void SyncTree(Part top)
+        // From a part's node to the node of the parent it is stacked on.
+        static bool Gap(Part p, out Vector3 gap)
         {
-            var module = top.FindModuleImplementing<ModuleShapedTank>();
-            if (module != null && top.symmetryCounterparts.Count > 0) module.SyncSymmetry();
-            foreach (Part child in top.children) SyncTree(child);
+            gap = Vector3.zero;
+            if (p.parent == null) return false;
+            AttachNode mine = p.FindAttachNodeByPart(p.parent), theirs = p.parent.FindAttachNodeByPart(p);
+            if (mine == null || theirs == null || mine == p.srfAttachNode || theirs == p.parent.srfAttachNode) return false;
+            gap = p.parent.transform.TransformPoint(theirs.position) - p.transform.TransformPoint(mine.position);
+            return true;
         }
 
         // The procedural part stacked on one of our ends, and which of its ends faces us.
@@ -260,10 +345,10 @@ namespace ProceduralShapes
             ShapeChanged();
         }
 
-        void Apply()
+        void Apply(bool moveParts)
         {
             shapeData = Shape.Serialize();
-            Rebuild(true);
+            Rebuild(moveParts);
             SendVolume();
             ApplyDecoupler();
             UpdateTooling();

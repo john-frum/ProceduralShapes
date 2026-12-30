@@ -1187,6 +1187,9 @@ namespace ProceduralShapes
             V3 x = map(new V3(1, 0, 0)), z = map(new V3(0, 0, 1));
             bool flipped = x.x * z.z - x.z * z.x < 0, upsideDown = map(new V3(0, 1, 0)).y < 0;
             var result = new Shape(0, Length, Count) { Hollow = Hollow };
+            // Usually our points land on points of the counterpart. If it is turned otherwise, its ends are twisted to fit.
+            double spacing = 2 * Math.PI / Count, first = Math.Atan2(x.z, x.x) / spacing, rest = (first - Math.Round(first)) * 360 / Count;
+            if (Math.Abs(rest) < 0.1) rest = 0;
             for (int e = 0; e < 2; e++)
             {
                 int to = upsideDown ? 1 - e : e;
@@ -1197,11 +1200,11 @@ namespace ProceduralShapes
                 V3 lean = map(new V3(TiltX[e], 0, TiltZ[e])) * (upsideDown ? -1 : 1);
                 result.TiltX[to] = lean.x;
                 result.TiltZ[to] = lean.z;
-                result.Twist[to] = flipped ? -Twist[e] : Twist[e];
+                result.Twist[to] = (flipped ? -Twist[e] : Twist[e]) + rest;
                 for (int n = 0; n < Count; n++)
                 {
                     V3 dir = map(Dir(n));
-                    int m = ((int)Math.Round(Math.Atan2(dir.z, dir.x) / (2 * Math.PI / Count)) + 2 * Count) % Count;
+                    int m = ((int)Math.Round((Math.Atan2(dir.z, dir.x) - rest * Math.PI / 180) / spacing) + 2 * Count) % Count;
                     Node a = Nodes[e, n], b = result.Nodes[to, m];
                     Array.Copy(a.v, b.v, a.v.Length);
                     b.mode = a.mode;

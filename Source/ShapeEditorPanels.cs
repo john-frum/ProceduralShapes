@@ -16,7 +16,8 @@ namespace ProceduralShapes
         bool unfocus, typing, ownFocus, cutFocus, opacityChanged;
         // What the window's set of controls depends on. Fixed at each Layout event, because
         // IMGUI requires the same controls in the click or repaint event that follows.
-        bool viewCompact, viewSingle, viewHollow, viewNeighbour, viewMessage;
+        bool viewCompact, viewSingle, viewHollow, viewNeighbour, viewMessage, viewSettings;
+        bool settingsOpen;
         string viewFolded = "";
         int settling;
         Symmetry viewMode;
@@ -35,7 +36,7 @@ namespace ProceduralShapes
         void ToggleHidden() { hidden = !hidden; }
         void ToggleRightClick() { Settings.OpenOnRightClick = !Settings.OpenOnRightClick; Settings.Save(); }
         void SwitchTab() { Settings.Compact = !Settings.Compact; Settings.Save(); tooltip = ""; }
-        void CloseEditor() { CloseCuts(); tank = null; openId = 0; tooltip = ""; hidden = false; }
+        void CloseEditor() { CloseCuts(); tank = null; openId = 0; tooltip = ""; hidden = settingsOpen = false; }
 
         void SetEnd(int newEnd)
         {
@@ -94,20 +95,32 @@ namespace ProceduralShapes
             Commit();
         }
 
-        // Fits this end to the neighbour. The number of points stays as it is.
-        void Match(bool size, bool curvature)
+        // A match button was clicked. With the right mouse button, the number of points is matched too.
+        void MatchClicked(bool size, bool curvature) => Match(size, curvature, Event.current.button == 1);
+
+        const string MatchPointsTip = "\nRight-click: also take over its number of points";
+
+        // Fits this end to the neighbour. The number of points stays as it is, unless asked for.
+        void Match(bool size, bool curvature, bool points = false)
         {
             int otherEnd;
             ModuleShapedTank other = tank.Neighbour(end, out otherEnd);
             if (other == null) { Say("No procedural shape part on this end"); return; }
             Shape s = tank.Shape;
+            points &= s.Count != other.Shape.Count;
+            if (points)
+            {
+                s.SetNodeCount(other.Shape.Count);
+                Reselect(Shape.Id(end, node < s.Count ? node : 0));
+            }
             if (size) s.MatchSize(end, other.Shape, otherEnd, tank.MapFrom(other));
             if (curvature) s.MatchCurvature(end, other.Shape, otherEnd, tank.MapFrom(other));
             // Otherwise the next edit would copy this end onto the other one.
             linkEnds = false;
             text.Clear();
             Commit();
-            if (s.Count < other.Shape.Count) Say("Matched with " + s.Count + " points; the other part has " + other.Shape.Count);
+            if (points) Say("Matched, now with " + s.Count + " points");
+            else if (s.Count < other.Shape.Count) Say("Matched with " + s.Count + " points; the other part has " + other.Shape.Count);
         }
 
         void ApplyProfile(Profile profile)
@@ -327,27 +340,45 @@ namespace ProceduralShapes
 
         // ---- shared pieces ----
 
-        void OpacityRow(bool compact)
+        const string SettingsTip = "Size and layout of this panel, opacity of the handles";
+
+        // Shown in place of the sections: what is set once and then left alone.
+        void SettingsPanel()
         {
-            const string tip = "Opacity of the nodes and handles";
+            if (GUILayout.Button("Back")) settingsOpen = false;
+
             GUILayout.BeginHorizontal();
-            string key = Settings.Hint("hideHandles");
-            if (compact)
-            {
-                if (Icon("hide", (hidden ? "Show" : "Hide") + " all nodes and handles" + key, hidden)) ToggleHidden();
-                GUILayout.Label(Content("opacity", "Opacity", tip), GUIStyle.none, GUILayout.Width(24), GUILayout.Height(24));
-            }
-            else
-            {
-                if (GUILayout.Button((hidden ? "Show handles" : "Hide handles") + key, GUILayout.Width(140))) ToggleHidden();
-                GUILayout.Label(new GUIContent("Opacity", tip), GUILayout.Width(52));
-            }
-            float opacity = Mathf.Round(GUILayout.HorizontalSlider(Settings.Opacity, 0, 100, GUILayout.Width(compact ? 120 : 140)));
+            GUILayout.Label(new GUIContent("Panel:", "With names, or smaller with icons" + Settings.Hint("tab")), GUILayout.Width(70));
+            int tab = GUILayout.Toolbar(Settings.Compact ? 1 : 0, new[] { "Full", "Compact" });
+            if (tab != (Settings.Compact ? 1 : 0)) SwitchTab();
+            GUILayout.EndHorizontal();
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("UI scale:", GUILayout.Width(70));
+            if (GUILayout.Button(new GUIContent("-", "Smaller panels"), GUILayout.Width(40))) SetScale(Settings.Scale - 0.05f);
+            GUILayout.Label((Settings.Scale * 100).ToString("0") + "%", GUILayout.Width(45));
+            if (GUILayout.Button(new GUIContent("+", "Larger panels"), GUILayout.Width(40))) SetScale(Settings.Scale + 0.05f);
+            GUILayout.EndHorizontal();
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(new GUIContent("Opacity:", "Of the points and handles"), GUILayout.Width(70));
+            float opacity = Mathf.Round(GUILayout.HorizontalSlider(Settings.Opacity, 0, 100, GUILayout.Width(130)));
             GUILayout.Label(opacity.ToString("0") + "%", GUILayout.Width(45));
             GUILayout.EndHorizontal();
-            if (opacity == Settings.Opacity) return;
-            Settings.Opacity = opacity;
-            opacityChanged = true;
+            if (opacity != Settings.Opacity) { Settings.Opacity = opacity; opacityChanged = true; }
+
+            if (GUILayout.Toggle(Settings.OpenOnRightClick, "Open on right-click") != Settings.OpenOnRightClick) ToggleRightClick();
+        }
+
+        // The panels keep their place on the screen.
+        void SetScale(float scale)
+        {
+            scale = Mathf.Clamp(Mathf.Round(scale * 20) / 20, Settings.MinScale, Settings.MaxScale);
+            float change = Settings.Scale / scale;
+            window.x *= change; window.y *= change;
+            cutWindow.x *= change; cutWindow.y *= change;
+            Settings.Scale = scale;
+            Settings.Save();
         }
 
         // A heading that folds its section away. The choice is remembered.
@@ -411,17 +442,17 @@ namespace ProceduralShapes
             if (tank == null) return;
             GUILayout.BeginHorizontal();
             GUILayout.Label(summary);
-            bool cuts = GUILayout.Button(new GUIContent(CutsLabel, CutsTip), GUILayout.Width(115));
+            bool cuts = GUILayout.Button(new GUIContent(CutsLabel, CutsTip), GUILayout.Width(110));
+            if (GUILayout.Button(new GUIContent("Settings", SettingsTip), GUILayout.Width(75))) settingsOpen = true;
             GUILayout.EndHorizontal();
             if (cuts) { ToggleCuts(); return; }
 
             if (Section("view", "View"))
             {
-                OpacityRow(false);
                 GUILayout.BeginHorizontal();
+                if (GUILayout.Button((hidden ? "Show handles" : "Hide handles") + Settings.Hint("hideHandles"), GUILayout.Width(140))) ToggleHidden();
                 if (GUILayout.Toggle(Settings.Gimbal, "Move gimbal" + Settings.Hint("gimbal")) != Settings.Gimbal) ToggleGimbal();
                 if (GUILayout.Toggle(Settings.ShowAll, new GUIContent("All handles" + Settings.Hint("showAll"), "Show the handles of every point, from every angle")) != Settings.ShowAll) ToggleShowAll();
-                if (GUILayout.Toggle(Settings.OpenOnRightClick, "Open on right-click") != Settings.OpenOnRightClick) ToggleRightClick();
                 GUILayout.EndHorizontal();
             }
 
@@ -481,9 +512,9 @@ namespace ProceduralShapes
                 {
                     GUILayout.BeginHorizontal();
                     GUILayout.Label(new GUIContent("Match part:", "Fit this end to the part attached to it"), GUILayout.Width(100));
-                    if (GUILayout.Button("Size")) Match(true, false);
-                    if (GUILayout.Button("Curvature")) Match(false, true);
-                    if (GUILayout.Button("Both")) Match(true, true);
+                    if (GUILayout.Button(new GUIContent("Size", "Same outline as the attached part" + MatchPointsTip))) MatchClicked(true, false);
+                    if (GUILayout.Button(new GUIContent("Curvature", "Curves that go on from the attached part" + MatchPointsTip))) MatchClicked(false, true);
+                    if (GUILayout.Button(new GUIContent("Both", "Same outline and curves as the attached part" + MatchPointsTip))) MatchClicked(true, true);
                     GUILayout.EndHorizontal();
                 }
             }
@@ -586,15 +617,17 @@ namespace ProceduralShapes
             GUILayout.EndHorizontal();
             if (cuts) { ToggleCuts(); return; }
             if (tank == null) return;
+            GUILayout.BeginHorizontal();
             GUILayout.Label(summary, smallLabel);
+            if (Icon("settings", SettingsTip)) settingsOpen = true;
+            GUILayout.EndHorizontal();
 
             if (Section("view", "View"))
             {
-                OpacityRow(true);
                 GUILayout.BeginHorizontal();
+                if (Icon("hide", (hidden ? "Show" : "Hide") + " all nodes and handles" + Settings.Hint("hideHandles"), hidden)) ToggleHidden();
                 if (Icon("gimbal", "Move gimbal" + Settings.Hint("gimbal"), Settings.Gimbal)) ToggleGimbal();
                 if (Icon("showall", "Show the handles of every point, from every angle" + Settings.Hint("showAll"), Settings.ShowAll)) ToggleShowAll();
-                if (Icon("rightclick", "Open this panel on right-click", Settings.OpenOnRightClick)) ToggleRightClick();
                 GUILayout.EndHorizontal();
             }
 
@@ -642,9 +675,9 @@ namespace ProceduralShapes
                 if (Icon("link", "Same cross-section at both ends" + Settings.Hint("linkEnds"), linkEnds)) linkEnds = !linkEnds;
                 GUILayout.FlexibleSpace();
                 GUI.enabled = viewNeighbour;
-                if (Icon("match-size", "Match the attached part's size" + Settings.Hint("matchSize"))) Match(true, false);
-                if (Icon("match-curve", "Match the attached part's curvature" + Settings.Hint("matchCurvature"))) Match(false, true);
-                if (Icon("match-both", "Match the attached part's size and curvature")) Match(true, true);
+                if (Icon("match-size", "Match the attached part's size" + Settings.Hint("matchSize") + MatchPointsTip)) MatchClicked(true, false);
+                if (Icon("match-curve", "Match the attached part's curvature" + Settings.Hint("matchCurvature") + MatchPointsTip)) MatchClicked(false, true);
+                if (Icon("match-both", "Match the attached part's size and curvature" + MatchPointsTip)) MatchClicked(true, true);
                 GUI.enabled = true;
                 GUILayout.EndHorizontal();
                 GUILayout.BeginHorizontal();
@@ -704,9 +737,8 @@ namespace ProceduralShapes
         {
             // Any click leaves the text box; clicking on a box takes the focus straight back.
             if (Event.current.type == EventType.MouseDown) GUIUtility.keyboardControl = 0;
-            int tab = GUILayout.Toolbar(Settings.Compact ? 1 : 0, new[] { "Full", "Compact" });
-            if (tab != (Settings.Compact ? 1 : 0)) SwitchTab();
-            if (viewCompact) CompactPanel();
+            if (viewSettings) SettingsPanel();
+            else if (viewCompact) CompactPanel();
             else FullPanel();
             if (viewMessage && !viewCuts) GUILayout.Label(message);
             if (Event.current.type == EventType.Repaint)
@@ -718,6 +750,14 @@ namespace ProceduralShapes
         }
 
         void DrawPanel()
+        {
+            Matrix4x4 before = GUI.matrix;
+            GUI.matrix = Matrix4x4.Scale(new Vector3(Settings.Scale, Settings.Scale, 1));
+            DrawPanels();
+            GUI.matrix = before;
+        }
+
+        void DrawPanels()
         {
             if (smallStyle == null)
             {
@@ -732,6 +772,7 @@ namespace ProceduralShapes
             {
                 int unused;
                 viewCompact = Settings.Compact;
+                viewSettings = settingsOpen;
                 viewSingle = Single;
                 viewHollow = tank.Shape.Hollow;
                 viewNeighbour = tank.Neighbour(end, out unused) != null;
@@ -740,7 +781,7 @@ namespace ProceduralShapes
                 viewMode = symmetry.Mode;
                 viewCount = tank.Shape.Count;
                 // A GUILayout window never shrinks by itself, so reset its size when the content changes.
-                string now = string.Join(",", new[] { viewCompact.ToString(), viewSingle.ToString(), viewHollow.ToString(),
+                string now = string.Join(",", new[] { viewCompact.ToString(), viewSettings.ToString(), viewSingle.ToString(), viewHollow.ToString(),
                     viewNeighbour.ToString(), (viewMessage && !cutsOpen).ToString(), cutIndex.ToString(), viewMode.ToString(), viewCount.ToString(), viewFolded, message });
                 if (now != layout)
                 {
@@ -756,19 +797,19 @@ namespace ProceduralShapes
             DrawCutPanel();
             if (cutsOpen && cutTooltip.Length > 0) tooltip = cutTooltip;
             // Part of the title bar always stays within reach.
-            window.x = Mathf.Clamp(window.x, 60 - window.width, Screen.width - 60);
-            window.y = Mathf.Clamp(window.y, 0, Screen.height - 40);
+            window.x = Mathf.Clamp(window.x, 60 - window.width, PanelsWide - 60);
+            window.y = Mathf.Clamp(window.y, 0, PanelsHigh - 40);
             // When a section opens near the bottom of the screen, move up to show it.
             if (settling > 0 && Event.current.type == EventType.Repaint)
             {
                 settling--;
-                if (window.y + window.height > Screen.height) window.y = Mathf.Max(0, Screen.height - window.height);
+                if (window.y + window.height > PanelsHigh) window.y = Mathf.Max(0, PanelsHigh - window.height);
             }
 
             if (tooltip.Length == 0 || tank == null) return;
             Vector2 size = tipStyle.CalcSize(new GUIContent(tooltip));
-            Vector2 at = Event.current.mousePosition;
-            var rect = new Rect(Mathf.Clamp(at.x + 16, 0, Screen.width - size.x - 16), Mathf.Min(at.y + 20, Screen.height - size.y - 8), size.x + 16, size.y + 8);
+            Vector2 at = new Vector2(Input.mousePosition.x / Settings.Scale, PanelsHigh - Input.mousePosition.y / Settings.Scale);
+            var rect = new Rect(Mathf.Clamp(at.x + 16, 0, PanelsWide - size.x - 16), Mathf.Min(at.y + 20, PanelsHigh - size.y - 8), size.x + 16, size.y + 8);
             string shown = tooltip;
             GUI.Window(GetInstanceID() + 1, rect, id => GUI.Label(new Rect(0, 0, rect.width, rect.height), shown, tipStyle), "", GUIStyle.none);
             GUI.BringWindowToFront(GetInstanceID() + 1);

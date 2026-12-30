@@ -64,13 +64,15 @@ Right-click a part, **Edit shape**. Drag the dots, or use the sliders and type a
 - Restore X or Z symmetry makes a lopsided part the same on both sides again. The side of the selected point is
   kept; with no point selected, or one on the mirror line, both sides meet halfway.
 - Outline: round, oval, box or flat side in one click, for the selected end (or both, if they are linked).
-- The opacity slider fades the nodes and handles, from 0 to 100% (50% at first). At 0% they cannot be clicked.
+- "Settings" in the panel: UI scale, Full or Compact, and the opacity of the points and handles (50% at first; at 0% they
+  cannot be clicked).
 - Click away from the points and the panel to deselect all points.
 - Shift or Ctrl+click points to select several. Sliders give them all the same value; dragging moves them.
 - Point symmetry: Off, Radial (2x, 4x, ... for one point) or Mirror (X, Z or both).
 - KSP symmetry: radial and mirrored copies of a part follow its shape.
 - Match size, curvature or both: shown when another procedural shape part is on the selected end. Your number of
-  points never changes, so with fewer points than the other part the match can be slightly off.
+  points stays, so with fewer points than the other part the match can be slightly off. Right-click the button to take
+  over the other part's number of points as well.
 - Move gimbal: X and Z move points, Y changes the length.
 - Right-click the arrows beside a slider to step 0.5 (Shift 1, Ctrl 0.1, Alt 0.01). Left clicks do nothing there.
 - Turning an end: click "Unlock rotation" (or U) first. Then pull a point along the part to tilt its end, or click the
@@ -141,7 +143,7 @@ Right-click a part, **Edit shape**. Drag the dots, or use the sliders and type a
 
 ## Opening the editor
 Right-click a part (can be switched off), press P with the mouse over it, or use "Edit shape".
-The panel has a Full and a Compact tab; hover a Compact icon to see what it does.
+The panel can be Full or Compact (Settings, or Y); hover a Compact icon to see what it does.
 
 ## Shortcuts (while the panel is open; P works any time)
 | Key | Action | Key | Action |

@@ -13,6 +13,9 @@ namespace ProceduralShapes
         public static readonly HashSet<string> Folded = new HashSet<string>();     // closed sections of the panel
         public static float Opacity = 50;                // of the nodes and handles, in percent
 
+        public static float Scale = 0.85f;               // of the panels
+        public const float MinScale = 0.6f, MaxScale = 1.5f;
+
         static readonly string[,] Defaults =
         {
             { "open", "P" },              // open for the part under the mouse, or close
@@ -84,6 +87,9 @@ namespace ProceduralShapes
                 float opacity;
                 if (float.TryParse(n.GetValue("opacity"), NumberStyles.Float, CultureInfo.InvariantCulture, out opacity)
                     && opacity >= 0 && opacity <= 100) Opacity = opacity;
+                float scale;
+                if (float.TryParse(n.GetValue("uiScale"), NumberStyles.Float, CultureInfo.InvariantCulture, out scale)
+                    && scale >= MinScale && scale <= MaxScale) Scale = scale;
                 ConfigNode k = n.GetNode("KEYS");
                 if (k == null) return;
                 for (int i = 0; i < Defaults.GetLength(0); i++)
@@ -114,6 +120,7 @@ namespace ProceduralShapes
                 n.AddValue("careerLimits", CareerLimits.ToString());
                 n.AddValue("folded", string.Join(",", new List<string>(Folded).ToArray()));
                 n.AddValue("opacity", Opacity.ToString(CultureInfo.InvariantCulture));
+                n.AddValue("uiScale", Scale.ToString("0.##", CultureInfo.InvariantCulture));
                 ConfigNode k = n.AddNode("KEYS");
                 for (int i = 0; i < Defaults.GetLength(0); i++) k.AddValue(Defaults[i, 0], Key(Defaults[i, 0]).ToString());
                 Directory.CreateDirectory(Folder);
