@@ -151,6 +151,10 @@ Cutting parts take holes out of a part. **Cut panel** in the main panel, or **J*
 
 ![Four round holes in a row through a part, next to the cut panel](images/cut-panel.jpg)
 
+> **Cuts are only cosmetic. They have no physics.** A hole changes how the part looks and nothing else: nothing can
+> pass through it, and mass, fuel, price, drag and collisions stay those of the part without holes. For an
+> opening with physics, make the part hollow instead.
+
 > **Careful: cutting uses the CPU.** Too many cutting parts or copies at once can freeze the game for a while and lower
 > the frame rate while you edit. See [Performance](#performance).
 
@@ -167,11 +171,11 @@ Cutting parts take holes out of a part. **Cut panel** in the main panel, or **J*
 | Cut 1, Cut 2 ... | Selects that cutting part |
 | On | Switches a cut off without deleting it |
 | Delete | Removes the cutting part |
-| In the 3D view: Move, Turn, Shape | Shows its arrows, its rings, or its points and handles |
+| In the 3D view: Move, Rotate, Shape | Shows its arrows, its rings, or its points and handles |
 | Duplicate | A second, independent cutting part like this one |
 | Cut through | Makes it long enough to go all the way through |
 | Centre | Moves it to the middle of the part |
-| Position X, Y, Z and Turn X, Y, Z | Its place and direction. Y is along the part |
+| Position X, Y, Z and Rotate X, Y, Z | Its place and direction. Y is along the part |
 | Point it along: X, Y, Z | Turns it to one of the three directions |
 | Mirror across the part's middle: X, Y, Z | The same cut on the other side of the part |
 | Copies in a row | How many, and the step from one to the next |
@@ -180,7 +184,6 @@ Cutting parts take holes out of a part. **Cut panel** in the main panel, or **J*
 
 - Mirror, row and circle can be combined. The copies follow the original until you make them separate.
 - Cutting parts are only visible while the cut panel is open. They are saved with the part they cut.
-- The holes are only for show. Mass, fuel, price, drag and collisions are those of the part without holes.
 - The decoupler, parts with other parts attached, the first part of a craft and parts of other mods cannot become cutting
   parts.
 - Undo in the panel does not bring back a part that became a cutting part. KSP's Ctrl+Z does, if it was attached.

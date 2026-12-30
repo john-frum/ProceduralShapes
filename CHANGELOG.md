@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0
+## 1.2.0 (2026-12-30)
 **Turning the ends**
 - Each end can lean towards X or Z and twist around the part's axis, with sliders, with rings in the 3D view, or by
   pulling its points along the part. Rotation is locked until you unlock it (key U).
@@ -14,7 +14,8 @@
 - New cut panel (key J). Cutting parts take holes out of a part. Pick parts of the craft, or let it make a new one.
 - They have the same shape editor as any part, and can be moved and turned with arrows, rings or numbers.
 - Mirrored copies, copies in a row and copies in a circle. The copies follow the original until you make them separate.
-- The holes are only for show. Mass, fuel, price, drag and collisions stay those of the part without holes.
+- The cuts are only cosmetic and have no physics. Mass, fuel, price, drag and collisions stay those of the part without
+  holes.
 
 **Panel**
 - New settings page: UI scale, full or compact panel, opacity of the handles, open on right-click. The panels are a

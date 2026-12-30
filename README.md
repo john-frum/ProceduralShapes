@@ -22,7 +22,7 @@ Tilt and twist the ends:
 
 ![A bent part with the rings and arrows on its turned end](docs/images/turned-end.jpg)
 
-Cut holes:
+Cut holes, for looks only:
 
 ![Four round holes in a row through a part, next to the cut panel](docs/images/cut-panel.jpg)
 
@@ -38,9 +38,6 @@ More pictures are in the [guide](docs/guide.md).
    RealFuels is used for propellant if it is installed; otherwise the tanks hold stock fuels.
    Textures Unlimited is optional, for recolouring in any colour.
 3. Copy `GameData/ProceduralShapes` from the zip into the game's `GameData` folder.
-
-This page describes version 1.2.0. Until that is on the Releases page, turning ends, cutting parts and the structural
-part are only in the source; see below for how to build it.
 
 ## Build and install
 1. Install the .NET SDK.
@@ -66,11 +63,13 @@ Geometry tests: `mcs Source/ShapeGeometry.cs Source/ToolingSize.cs Source/CutPar
    wall, and the pink square shifts the whole end. Hold Ctrl for round values.
 3. Or use the panel: sliders, exact numbers, ready-made outlines, symmetry, nose cones, and matching the part next to it.
 4. "Unlock rotation" (U) lets you tilt and twist the ends.
-5. "Cut panel" (J) takes holes out of a part, using other parts or new ones. The holes are only for show: mass, fuel,
-   price, drag and collisions ignore them.
+5. "Cut panel" (J) takes holes out of a part, using other parts or new ones.
 6. "Settings" has the size of the panels, Full or Compact, and the opacity of the handles.
 
 Alt+click copies a part with its shape and holes, and KSP symmetry works as usual.
+
+> **Cuts are only cosmetic. They have no physics.** Mass, fuel, price, drag and collisions stay those of the part without
+> holes, and nothing can pass through them.
 
 > **Cutting uses the CPU.** Too many cutting parts or copies at once can freeze the game for a while and lower the frame
 > rate while you edit. In flight the holes are calculated once, when the vessel loads.

@@ -556,9 +556,9 @@ namespace ProceduralShapes
                 for (int k = 0; k + 1 < line.Length; k++) Line(line[k], line[k + 1], active ? Color.yellow : AxisColor(i), active ? 4 : 2.5f);
             }
             if (!PlacingCut(CutTool.Turn)) return;          // DrawLabel tells about the ends
-            if (ring >= 0) MouseLabel("Turn X " + Degrees(SelectedCut.TurnX) + "  Y " + Degrees(SelectedCut.TurnY) + "  Z " + Degrees(SelectedCut.TurnZ)
+            if (ring >= 0) MouseLabel("Rotate X " + Degrees(SelectedCut.TurnX) + "  Y " + Degrees(SelectedCut.TurnY) + "  Z " + Degrees(SelectedCut.TurnZ)
                 + (Snapping ? "" : "\nCtrl: steps of 5\u00B0"));
-            else if (hoverRing >= 0) MouseLabel("Turn around " + "XYZ"[hoverRing]);
+            else if (hoverRing >= 0) MouseLabel("Rotate around " + "XYZ"[hoverRing]);
         }
 
         void DrawCuts()
@@ -717,8 +717,8 @@ namespace ProceduralShapes
         {
             bool changed = false;
             GUILayout.BeginHorizontal();
-            GUILayout.Label(new GUIContent("In the 3D view:", "Move: arrows\nTurn: rings\nShape: the points and handles"), GUILayout.Width(100));
-            cutTool = (CutTool)GUILayout.Toolbar((int)cutTool, new[] { "Move", "Turn", "Shape" });
+            GUILayout.Label(new GUIContent("In the 3D view:", "Move: arrows\nRotate: rings\nShape: the points and handles"), GUILayout.Width(100));
+            cutTool = (CutTool)GUILayout.Toolbar((int)cutTool, new[] { "Move", "Rotate", "Shape" });
             GUILayout.EndHorizontal();
             GUILayout.BeginHorizontal();
             bool duplicate = GUILayout.Button(new GUIContent("Duplicate", "A second, independent cutting part like this one"));
@@ -742,9 +742,9 @@ namespace ProceduralShapes
                     CutField("Position X", cut.Position.x, -far, far, v => cut.Position.x = v),
                     CutField("Position Y", cut.Position.y, -far, far, v => cut.Position.y = v),
                     CutField("Position Z", cut.Position.z, -far, far, v => cut.Position.z = v),
-                    CutField("Turn X", cut.TurnX, -180, 180, v => cut.TurnX = v),
-                    CutField("Turn Y", cut.TurnY, -180, 180, v => cut.TurnY = v),
-                    CutField("Turn Z", cut.TurnZ, -180, 180, v => cut.TurnZ = v) }) Row(f, false);
+                    CutField("Rotate X", cut.TurnX, -180, 180, v => cut.TurnX = v),
+                    CutField("Rotate Y", cut.TurnY, -180, 180, v => cut.TurnY = v),
+                    CutField("Rotate Z", cut.TurnZ, -180, 180, v => cut.TurnZ = v) }) Row(f, false);
                 GUILayout.BeginHorizontal();
                 GUILayout.Label("Point it along:", GUILayout.Width(100));
                 if (GUILayout.Button("X")) { cut.TurnX = cut.TurnY = 0; cut.TurnZ = 90; changed = true; }
