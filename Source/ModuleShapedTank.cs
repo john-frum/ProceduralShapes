@@ -8,6 +8,8 @@ namespace ProceduralShapes
     {
         [KSPField(isPersistant = true)] public string shapeData = "";
         [KSPField(isPersistant = true)] public string cutData = "";      // the cutting parts
+        [KSPField(isPersistant = true, guiName = "Paint"), UI_ChooseOption(scene = UI_Scene.Editor)]
+        public string paint = "";                                        // see Paint; empty is plain
         [KSPField] public float defaultDiameter = 1.25f;
         [KSPField] public float defaultLength = 2f;
         [KSPField] public float minLength = 0.1f;
@@ -97,6 +99,7 @@ namespace ProceduralShapes
         {
             base.OnStart(state);
             Rebuild(false);
+            StartPaint();
             if (HighLogic.LoadedSceneIsEditor) ShapeEditor.Register(this);
             ApplyDecoupler();
         }
@@ -108,6 +111,36 @@ namespace ProceduralShapes
             if (HighLogic.LoadedSceneIsEditor) { SendVolume(); UpdateDrag(); }
             UpdateTooling();
             RepairPaint();
+        }
+
+        // ---- colours without Textures Unlimited ----
+
+        void StartPaint()
+        {
+            bool ours = !part.Modules.Contains("KSPTextureSwitch");
+            Fields["paint"].guiActiveEditor = ours;
+            if (!ours) return;
+            ApplyPaint();
+            var options = Fields["paint"].uiControlEditor as UI_ChooseOption;
+            if (!HighLogic.LoadedSceneIsEditor || options == null) return;
+            options.options = Paint.All.ConvertAll(p => p.Name).ToArray();
+            options.display = Paint.All.ConvertAll(p => p.Title).ToArray();
+            options.onFieldChanged = OnPaintChanged;
+        }
+
+        void ApplyPaint() => Paint.Find(paint).Apply(ModelRoot.Find("PPS_root"));
+
+        void OnPaintChanged(BaseField field, object before)
+        {
+            ApplyPaint();
+            foreach (Part p in part.symmetryCounterparts)
+            {
+                var other = p == null ? null : p.FindModuleImplementing<ModuleShapedTank>();
+                if (other == null) continue;
+                other.paint = paint;
+                other.ApplyPaint();
+            }
+            GameEvents.onEditorShipModified.Fire(EditorLogic.fetch.ship);
         }
 
         // Craft saved with the retired "Shaped" texture set get the part's default set instead,
@@ -487,7 +520,7 @@ namespace ProceduralShapes
             surface.gameObject.AddComponent<MeshFilter>();
             var renderer = surface.gameObject.AddComponent<MeshRenderer>();
             if (shader != null)
-                renderer.material = new Material(shader) { color = new Color(0.75f, 0.75f, 0.75f) };
+                renderer.material = new Material(shader) { color = Paint.Plain };
             else
                 Debug.LogWarning("[ProceduralShapes] No shader found for " + part.name);
         }

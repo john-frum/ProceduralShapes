@@ -23,8 +23,13 @@
 - The cut panel warns that many holes at once take a lot of CPU time.
 - New guide that explains every function, in `docs/guide.md`.
 
+**Colours**
+- Three looks without Textures Unlimited: plain gray, white, and dark gray with orange. Choose with "Paint" in the
+  part's right-click menu. More can be added in a config file, see `Paint.cfg`.
+
 **Fixes**
-- Alt+click on a point, handle or arrow did not copy the part, because the editor kept the click. It copies now.
+- With the panel open, Alt+click exactly on a point, handle or arrow did nothing. Now it copies the part, as it does
+  everywhere else on it.
 - An error in the panel when KSP's undo brought back a shape with fewer points.
 - Detaching and reattaching a group of parts with symmetry could mix up shapes: parts with a counterpart inside the
   group got a shape mirrored the wrong way, and stacked parts could come loose.

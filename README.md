@@ -36,7 +36,7 @@ More pictures are in the [guide](docs/guide.md).
 1. Download the ProceduralShapes zip from the Releases page, not from the green "Code" button.
 2. Install ModuleManager. The mod works in stock KSP 1.12 (sandbox, science and career) and with RO/RP-1.
    RealFuels is used for propellant if it is installed; otherwise the tanks hold stock fuels.
-   Textures Unlimited is optional, for recolouring.
+   Textures Unlimited is optional, for recolouring in any colour.
 3. Copy `GameData/ProceduralShapes` from the zip into the game's `GameData` folder.
 
 This page describes version 1.2.0. Until that is on the Releases page, turning ends, cutting parts and the structural
@@ -99,7 +99,8 @@ Alt+click copies a part with its shape and holes, and KSP symmetry works as usua
 - Stock size limits apply while editing. A larger craft made in sandbox still loads in a career.
 - Surface-attached parts do not follow a shape change.
 - Colliders are convex slices, so dents are filled in for physics.
-- Recolouring needs Textures Unlimited: one colour for the sides, one for the ends.
+- Without Textures Unlimited there are three looks: plain gray, white, and dark gray with orange ("Paint" in the
+  right-click menu). With it, any colour: one for the sides, one for the ends.
   With Procedural Parts installed its texture sets are offered; without it, one plain metal set.
 - A strong tilt on a short part can make its walls cross. More length helps.
 - Many holes in one part make editing slow: about a second per change for 128, much longer beyond that.

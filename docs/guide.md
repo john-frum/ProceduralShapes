@@ -208,6 +208,10 @@ Cutting parts take holes out of a part. **Cut panel** in the main panel, or **J*
 | Structure | Hulls, fairings and wing-like bodies. Holds no fuel |
 | Decoupler | Separating stages, in any shape. Its force grows with the diameter |
 
+**Paint** in the right-click menu sets the colours: plain gray, white, or dark gray with orange. Symmetry counterparts
+follow. With Textures Unlimited installed, its recolouring menu takes the place of this one. To add your own, see
+`GameData/ProceduralShapes/Paint.cfg`.
+
 In RP-1, tooling of the tanks goes by the widest width and the length. The structural part goes by the area and outline of
 its cross-section instead, so wide, thin shapes cost much less. **Tooled as** in its right-click menu shows the size that
 counts.
