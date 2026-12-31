@@ -203,7 +203,7 @@ namespace ProceduralShapes
 
         // The mesh used for cutting: no finer than needed to look round, since every facet costs time.
         public MeshData Mesh(int copies = 1) =>
-            MeshData.Build(Shape, Math.Max(2, (copies > 60 ? 20 : copies > 20 ? 28 : 40) / Shape.Count), Straight() ? 1 : copies > 20 ? 8 : 12);
+            MeshData.Build(Shape, Math.Max(2, (copies > 60 ? 20 : copies > 20 ? 28 : 40) / Shape.Curves), Straight() ? 1 : copies > 20 ? 8 : 12);
 
         // Are all side walls straight lines? Then no rings are needed between the ends.
         bool Straight()

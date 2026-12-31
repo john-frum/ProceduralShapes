@@ -186,8 +186,9 @@ namespace ProceduralShapes
         // Drops points that no longer exist (the count went down, or an undo).
         void Prune(Shape s)
         {
-            selection.RemoveWhere(id => id % Shape.MaxNodes >= s.Count);
-            if (selection.Count == 0) { if (node >= s.Count) primary = Shape.Id(end, 0); }
+            if (!s.SameCounts) linkEnds = false;                       // no point has a partner then
+            selection.RemoveWhere(id => id % Shape.MaxNodes >= s.CountAt(id / Shape.MaxNodes));
+            if (selection.Count == 0) { if (node >= s.CountAt(end)) primary = Shape.Id(end, 0); }
             else if (!selection.Contains(primary)) foreach (int id in selection) { primary = id; break; }
         }
 
@@ -495,7 +496,7 @@ namespace ProceduralShapes
         {
             if (selection.Count == 0 && gimbalKind != Kind.Center) return false;
             if (gimbalKind == Kind.In || gimbalKind == Kind.Out) return axis != 1;
-            if (gimbalKind == Kind.Flare) return axis == 1 || Math.Abs(Component(tank.Shape.Dir(node), axis)) > 0.1;
+            if (gimbalKind == Kind.Flare) return axis == 1 || Math.Abs(Component(tank.Shape.Dir(end, node), axis)) > 0.1;
             return true;
         }
 
@@ -631,7 +632,7 @@ namespace ProceduralShapes
                         handles.Add(new Handle { kind = Kind.Center, end = e, world = tip, screen = ToScreen(tip),
                             root = ToScreen(tank.ToWorld(s.Center(e))), normal = EndDirection(e, s.Up(e)) });
                 }
-                for (int n = 0; n < s.Count; n++)
+                for (int n = 0; n < s.CountAt(e); n++)
                 {
                     int id = Shape.Id(e, n);
                     if (Busy && !Settings.ShowAll && (grabbed == Kind.Center || !moving.Contains(id))) continue;
@@ -863,7 +864,7 @@ namespace ProceduralShapes
 
             // Mirror planes, drawn across the selected end.
             double reach = 0.3;
-            for (int n = 0; n < s.Count; n++) reach = Math.Max(reach, 1.4 * Math.Abs(s.Nodes[end, n][Param.Radius]));
+            for (int n = 0; n < s.CountAt(end); n++) reach = Math.Max(reach, 1.4 * Math.Abs(s.Nodes[end, n][Param.Radius]));
             if (symmetry.MirrorsX)
                 Line(ToScreen(tank.ToWorld(s.Center(end) + s.Frame(end).z * -reach)), ToScreen(tank.ToWorld(s.Center(end) + s.Frame(end).z * reach)), Color.cyan, 1.5f, 0.5f);
             if (symmetry.MirrorsZ)
@@ -919,7 +920,7 @@ namespace ProceduralShapes
 
         void Outline(Shape s, int e)
         {
-            int steps = Math.Max(3, 48 / s.Count);
+            int steps = Math.Max(3, 48 / s.Curves);
             V3[] ring = s.Ring(e, steps);
             Camera cam = Cam;
             for (int i = 0; i < ring.Length; i++)

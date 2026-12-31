@@ -560,7 +560,7 @@ namespace ProceduralShapes
             if (Shape.Hollow) { BuildWallColliders(root); return; }
 
             const int slices = 6;
-            int seg = System.Math.Max(1, 16 / Shape.Count), ringSize = Shape.Count * (seg + 1);
+            int seg = System.Math.Max(1, 16 / Shape.Curves), ringSize = Shape.Curves * (seg + 1);
             for (int i = 0; i < slices; i++)
             {
                 var verts = new List<Vector3>();
@@ -586,7 +586,7 @@ namespace ProceduralShapes
         void BuildWallColliders(Transform root)
         {
             const int slices = 4;
-            int seg = System.Math.Max(1, 8 / Shape.Count);
+            int seg = System.Math.Max(1, 8 / Shape.Curves);
             var faces = new[] { 0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4,
                                 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5 };
             var outer = new V3[slices + 1][];
@@ -597,7 +597,7 @@ namespace ProceduralShapes
                 inner[i] = Shape.InnerRing(outer[i], (double)i / slices);
             }
             for (int i = 0; i < slices; i++)
-                for (int q = 0; q < Shape.Count; q++)
+                for (int q = 0; q < Shape.Curves; q++)
                     for (int s = 0; s < seg; s++)
                     {
                         int a = q * (seg + 1) + s, b = a + 1;

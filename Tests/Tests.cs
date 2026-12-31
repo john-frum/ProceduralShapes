@@ -159,6 +159,113 @@ class Tests
         Check(Vol(both) > 0.5, "flat crosswise, they do");
     }
 
+    static double Apart(V3[] a, V3[] b)
+    {
+        double worst = 0;
+        foreach (V3 p in a) { double best = 1e9; for (int i = 0; i < b.Length; i++) { V3 d = b[(i + 1) % b.Length] - b[i]; double s = V3.Dot(d, d) < 1e-20 ? 0 : Math.Max(0, Math.Min(1, V3.Dot(p - b[i], d) / V3.Dot(d, d))); best = Math.Min(best, (b[i] + d * s - p).Length); } worst = Math.Max(worst, best); }
+        return worst;
+    }
+
+    // Ends with different numbers of points.
+    static void MixedCounts()
+    {
+        int[] all = { 4, 6, 8, 10, 14, 16 };
+        foreach (int low in all) foreach (int high in all)
+        {
+            if (low == high) continue;
+            string name = low + " and " + high + " points";
+            var s = new Shape(2, 3, low); s.SetNodeCount(1, high);
+            double round = 0;
+            for (int i = 0; i <= 10; i++) foreach (V3 v in s.Ring(i / 10.0, 5)) round = Math.Max(round, Math.Abs(Math.Sqrt(v.x * v.x + v.z * v.z) - 1));
+            var tapered = new Shape(1, 3, low); tapered.SetNodeCount(1, high);
+            for (int n = 0; n < high; n++) tapered.Nodes[1, n][Param.Radius] = 1;
+            tapered.Straighten(); double cone = Vol(tapered), taper = 0;
+            for (int i = 0; i <= 10; i++) foreach (V3 v in tapered.Ring(i / 10.0, 5)) taper = Math.Max(taper, Math.Abs(Math.Sqrt(v.x * v.x + v.z * v.z) - 0.75 - v.y / 6));
+            Check(round < 1.5e-3 && taper < 4e-3 && Near(cone, Math.PI * 3 * (0.25 + 0.5 + 1) / 3, 0.01), name + " keep a cylinder and a cone, off by " + round.ToString("E1") + ", " + taper.ToString("E1"));
+
+            // Each end keeps exactly its own outline.
+            Shape a = Odd(low), b = Odd(high), c = a.Copy(); c.SetNodeCount(1, high);
+            for (int n = 0; n < high; n++) { Array.Copy(b.Nodes[1, n].v, c.Nodes[1, n].v, 9); c.Nodes[1, n].mode = b.Nodes[1, n].mode; }
+            c.OffX[1] = b.OffX[1]; c.OffZ[1] = b.OffZ[1];
+            Check(Apart(c.Ring(0, 10), a.Ring(0, 100)) < 1e-4 && Apart(c.Ring(1, 10), b.Ring(1, 100)) < 1e-4, name + ": both outlines unchanged");
+            // No jumps from one height to the next, no broken numbers.
+            c.SetTilt(1, 25, -10); c.Twist[1] = 30;
+            double jump = 0; V3[] before = null; bool sound = true;
+            for (int i = 0; i <= 200; i++)
+            {
+                V3[] ring = c.Ring(i / 200.0, 6);
+                for (int k = 0; k < ring.Length; k++) { sound &= !double.IsNaN(ring[k].x + ring[k].y + ring[k].z); if (before != null) jump = Math.Max(jump, (ring[k] - before[k]).Length); }
+                before = ring;
+            }
+            Check(sound && jump < 0.06 && Vol(c) > 1, name + ": smooth walls, largest step " + jump.ToString("F3"));
+            Shape back;
+            Check(Shape.TryParse(c.Serialize(), out back) && back.Serialize() == c.Serialize() && back.CountAt(0) == low && back.CountAt(1) == high && Apart(c.Ring(0.4, 6), back.Ring(0.4, 6)) < 1e-12, name + ": saves and loads");
+            foreach (Func<V3, V3> map in new Func<V3, V3>[] { v => new V3(-v.x, v.y, v.z), v => new V3(v.z, v.y, -v.x), v => new V3(v.x, -v.y, -v.z), v => { double q = 0.6; return new V3(v.x * Math.Cos(q) - v.z * Math.Sin(q), v.y, v.x * Math.Sin(q) + v.z * Math.Cos(q)); } })
+            {
+                // Leaning ends turned by an odd angle are only close, so this is without the lean.
+                Shape plain = c.Copy(); plain.SetTilt(1, 0, 0);
+                Shape twin = plain.Transformed(map); double off = 0; bool over = map(new V3(0, 1, 0)).y < 0;
+                for (int i = 0; i <= 3; i++)
+                {
+                    V3[] mine = plain.Ring(i / 3.0, 4);
+                    for (int k = 0; k < mine.Length; k++) mine[k] = map(mine[k]);
+                    off = Math.Max(off, Apart(mine, twin.Ring(over ? 1 - i / 3.0 : i / 3.0, 40)));
+                }
+                Check(off < 2e-3, name + ": symmetry counterpart, off by " + off.ToString("E1"));
+            }
+            c.Hollow = true;
+            Check(Vol(c) > 0.1, name + ": hollow");
+        }
+        // The same number again: the ordinary way of building gives the same shape.
+        Shape odd = Odd(4); Shape finer = odd.Copy(); finer.SetNodeCount(1, 8);
+        double change = 0; for (int i = 0; i <= 8; i++) change = Math.Max(change, Apart(finer.Ring(i / 8.0, 20), odd.Ring(i / 8.0, 80)));
+        Check(change < 0.03, "more points on one end barely change the part, " + change.ToString("F4"));
+        // Tips, collapsed ends, matching, symmetry.
+        var nose = new Shape(2, 3, 4); nose.SetNodeCount(1, 8); nose.NoseCone(1);
+        Check(nose.SameCounts && nose.CountAt(0) == 4 && Vol(nose) > 3, "a nose takes the number of its wide end");
+        nose.NoseCone(0);
+        Check(nose.Nodes[0, 0][Param.Radius] == 0 && Near(nose.Nodes[1, 3][Param.Radius], 1, 1e-9), "and can be turned round");
+        var tip = new Shape(2, 3, 4); tip.SetNodeCount(1, 8); for (int n = 0; n < 8; n++) tip.Nodes[1, n][Param.Radius] = 0;
+        double unround = 0; foreach (V3 v in tip.Ring(0.5, 8)) unround = Math.Max(unround, Math.Abs(Math.Sqrt(v.x * v.x + v.z * v.z) - 0.5));
+        Check(unround < 0.01, "round up to a tip, off by " + unround.ToString("F4"));
+        var wing = new Shape(2, 3, 4); wing.SetNodeCount(1, 12); var top = new List<int>(); for (int n = 0; n < 12; n++) top.Add(Shape.Id(1, n));
+        wing.Collapse(top, true);
+        double wide = 0; foreach (V3 v in wing.Ring(1, 8)) wide = Math.Max(wide, Math.Abs(v.x));
+        double most = 0; for (int i = 0; i <= 20; i++) foreach (V3 v in wing.Ring(i / 20.0, 8)) most = Math.Max(most, Math.Max(Math.Abs(v.x), Math.Abs(v.z)));
+        Check(wide < 1e-9 && most < 1.02 && Vol(wing) > 2, "an end collapsed to a line, widest " + most.ToString("F3"));
+        var sym = new SymmetrySetting { Mode = Symmetry.Mirror, Plane = MirrorPlane.Both };
+        var part = new Shape(2, 3, 4); part.SetNodeCount(1, 8);
+        Check(part.Targets(Ids(Shape.Id(1, 1)), Shape.Id(1, 1), sym, true).Count == 4 && part.Targets(Ids(1), 1, sym, true).Count == 2, "symmetry goes by the points of its own end");
+        Check(part.Across(0, 1) == 2 && part.Across(1, 2) == 1 && part.Across(1, 7) == 0, "the closest point of the other end");
+        part.Nodes[1, 1][Param.Radius] = 1.4; part.Nodes[0, 1][Param.Radius] = 1.2; part.RestoreSymmetry(MirrorPlane.X, 1, 1);
+        Check(part.Nodes[1, 3][Param.Radius] == 1.4 && part.Nodes[0, 1][Param.Radius] == 1.2, "restore symmetry");
+        // A nose keeps the curves of both ends.
+        var shaped = Odd(8, false); shaped.ApplyProfile(1, Profile.Box); shaped.Nodes[0, 2].mode = HandleMode.Free; shaped.Nodes[0, 2][Param.InAngle] = 30;
+        Shape was = shaped.Copy(); shaped.NoseCone(1);
+        bool kept = Apart(shaped.Ring(0, 10), was.Ring(0, 80)) < 1e-9, curves = true;
+        for (int n = 0; n < 8; n++)
+        {
+            kept &= shaped.Nodes[0, n][Param.Flare] == was.Nodes[0, n][Param.Flare];
+            foreach (Param p in new[] { Param.InAngle, Param.InLength, Param.OutAngle, Param.OutLength }) curves &= shaped.Nodes[1, n][p] == was.Nodes[1, n][p];
+        }
+        V3[] close = shaped.Ring(0.999, 10), box = was.Ring(1, 80); double big = 0, bigBox = 0;
+        foreach (V3 v in close) big = Math.Max(big, Math.Sqrt(v.x * v.x + v.z * v.z)); foreach (V3 v in box) bigBox = Math.Max(bigBox, Math.Sqrt(v.x * v.x + v.z * v.z));
+        for (int i = 0; i < close.Length; i++) close[i] = new V3(close[i].x * bigBox / big, 0, close[i].z * bigBox / big);
+        for (int i = 0; i < box.Length; i++) box[i].y = 0;
+        Check(kept && curves && Apart(close, box) < 0.02, "a nose keeps the wide end, and the outline of its tip, off by " + Apart(close, box).ToString("F4"));
+        string first = shaped.Serialize(); shaped.NoseCone(1);
+        Check(Apart(shaped.Ring(0.5, 10), was.Ring(0.5, 10)) > 0 && Shape.TryParse(first, out was) && Apart(shaped.Ring(0.7, 10), was.Ring(0.7, 80)) < 1e-6, "pressing it again changes nothing");
+        // A crease that starts along the part comes in gradually.
+        var channel = new Shape(1.25, 6, 8); Node nd = channel.Nodes[1, 0]; nd[Param.Radius] = 0.35; nd.mode = HandleMode.Free; nd[Param.InAngle] = 60; nd[Param.OutAngle] = -60;
+        MeshData mesh = MeshData.Build(channel); double step = 0, last = 0;
+        for (int i = 0; i <= 48; i++)
+        {
+            V3 x = mesh.Normals[i * 72 + 71], y = mesh.Normals[i * 72]; double angle = Math.Acos(Math.Max(-1, Math.Min(1, V3.Dot(x, y)))) * 180 / Math.PI;
+            if (i > 0) step = Math.Max(step, Math.Abs(angle - last)); last = angle;
+        }
+        Check(step < 15 && last > 60, "a crease fades in, largest step " + step.ToString("F1") + " degrees, at the end " + last.ToString("F0"));
+    }
+
     static void Cutting()
     {
         var s = new Shape(1.25, 2); double full = Vol(s), r = 0.25;
@@ -331,7 +438,7 @@ class Tests
         {
             var c = new Shape(2, 3);
             c.SetNodeCount(count);
-            Check(c.Count == count && Near(Vol(c), Math.PI * 3, 0.01), count + " points keeps a cylinder");
+            Check(c.CountAt(0) == count && Near(Vol(c), Math.PI * 3, 0.01), count + " points keeps a cylinder");
         }
 
         var off0 = new SymmetrySetting();
@@ -386,7 +493,7 @@ class Tests
             below.Set(below.Targets(Ids(18), 18, off0, false), Param.Flare, 15);
             var mine = new Shape(3, 2); mine.SetNodeCount(8);
             mine.MatchSize(0, below, 1, map);
-            bool fits = mine.Count == 8;
+            bool fits = mine.CountAt(0) == 8;
             for (int n = 0; n < 8; n++)
             {
                 bool found = false;
@@ -436,7 +543,7 @@ class Tests
         {
             var old = new System.Text.StringBuilder(header + "2;0;0;0;0");
             for (int i = 0; i < 8; i++) old.Append(";0.625;1;0;1;0;0;0.333;0");
-            Check(Shape.TryParse(old.ToString(), out back) && back.Count == 4 && !back.Hollow && back.Length == 2, "older save loads " + header);
+            Check(Shape.TryParse(old.ToString(), out back) && back.CountAt(0) == 4 && !back.Hollow && back.Length == 2, "older save loads " + header);
         }
         var n1 = new Shape(2, 3);
         n1.NoseCone(1);
@@ -496,7 +603,7 @@ class Tests
         V3 d = r.RingTip(0, 1, true) - r.Center(0);
         for (int n = 0; n < 8; n++)
         {
-            double turn = r.Angle(n) - r.Angle(1);
+            double turn = r.Angle(0, n) - r.Angle(0, 1);
             V3 want = r.Center(0) + new V3(d.x * Math.Cos(turn) - d.z * Math.Sin(turn), d.y, d.x * Math.Sin(turn) + d.z * Math.Cos(turn));
             round &= Same(r.RingTip(0, n, true), want) && r.Nodes[0, n][Param.Flare] == 10 && Near(r.Nodes[1, n][Param.Radius], 1, 1e-3);
         }
@@ -550,7 +657,7 @@ class Tests
         var many = new Shape(2, 3); many.SetNodeCount(16);
         var few = new Shape(2, 3);
         few.MatchCurvature(0, many, 1, v => new V3(v.x, v.y - 3, v.z));
-        Check(few.Count == 4 && Near(few.Nodes[0, 1][Param.OutLength], 1, 0.02) && Math.Abs(few.Nodes[0, 1][Param.OutAngle]) < 1,
+        Check(few.CountAt(0) == 4 && Near(few.Nodes[0, 1][Param.OutLength], 1, 0.02) && Math.Abs(few.Nodes[0, 1][Param.OutAngle]) < 1,
               "different point counts keep a circle");
         var tip = new Shape(2, 3);
         for (int n = 0; n < 4; n++) tip.Nodes[1, n][Param.Radius] = 0;
@@ -569,10 +676,11 @@ class Tests
                 fit.MatchSize(0, them, 1, up);
                 fit.MatchCurvature(0, them, 1, up);
                 double miss = stray(fit, them, up);
-                Check(fit.Count == mineCount && miss < 0.03 && far == fit.Nodes[1, 0][Param.Radius] + ";" + fit.Nodes[1, 1][Param.Radius],
+                Check(fit.CountAt(0) == mineCount && miss < 0.03 && far == fit.Nodes[1, 0][Param.Radius] + ";" + fit.Nodes[1, 1][Param.Radius],
                       mineCount + " points match " + theirs + ", off by " + miss.ToString("F4"));
             }
 
+        MixedCounts();
         Closest(stray);
 
         // Handles of points on a mirror line move both ways, and past the old limit of 2.
@@ -583,7 +691,7 @@ class Tests
                     var sym = new SymmetrySetting { Mode = Symmetry.Mirror, Plane = plane };
                     var g = new Shape(2, 3);
                     bool outgoing = grip == Grip.OutHandle;
-                    V3 start = g.RingTip(0, n, outgoing), move = g.Tangent(n) * (outgoing ? 0.9 : -0.9);
+                    V3 start = g.RingTip(0, n, outgoing), move = g.Tangent(0, n) * (outgoing ? 0.9 : -0.9);
                     g.Move(grip, g.Targets(Ids(n), n, sym, false), move, sym);
                     bool follows = Same(g.RingTip(0, n, outgoing), start + move);
                     // The whole outline is still symmetric.
@@ -617,7 +725,7 @@ class Tests
                 double area = Vol(c) / 3;
                 // Exact areas: circle, ellipse, |x|^5+|z|^5=1, and roughly the circle without its cut-off side.
                 double wanted = profile == Profile.Round ? Math.PI : profile == Profile.Oval ? 0.6 * Math.PI : profile == Profile.Box ? 3.80 : 2.67;
-                Check(c.Count == count && Near(area, wanted, 0.05) && Near(c.Width(), 2, 0.03) && !c.Serialize().Contains("NaN"),
+                Check(c.CountAt(0) == count && Near(area, wanted, 0.05) && Near(c.Width(), 2, 0.03) && !c.Serialize().Contains("NaN"),
                       profile + " with " + count + " points, area " + area.ToString("F3") + " width " + c.Width().ToString("F3"));
             }
 
@@ -659,7 +767,7 @@ class Tests
                         for (int n = 0; n < count; n++)
                             good &= Same(image.NodePos(e, n), g.NodePos(e, n)) && Same(image.RingTip(e, n, true), g.RingTip(e, n, true))
                                  && Same(image.RingTip(e, n, false), g.RingTip(e, n, false)) && Same(image.FlareTip(e, n), g.FlareTip(e, n));
-                    double lean = keep < 0 ? 0 : plane == MirrorPlane.X ? Math.Cos(g.Angle(keep)) : Math.Sin(g.Angle(keep));
+                    double lean = keep < 0 ? 0 : plane == MirrorPlane.X ? Math.Cos(g.Angle(0, keep)) : Math.Sin(g.Angle(0, keep));
                     if (Math.Abs(lean) > 1e-6) good &= g.Nodes[0, keep][Param.Radius] == was.Nodes[0, keep][Param.Radius] && g.Nodes[0, keep][Param.Slide] == was.Nodes[0, keep][Param.Slide];
                     Check(good, "restore symmetry " + plane + ", " + count + " points, keep " + keep);
                 }

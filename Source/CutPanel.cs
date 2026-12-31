@@ -603,7 +603,7 @@ namespace ProceduralShapes
 
         void CutOutline(ModuleShapedTank main, Shape s, Placement place, float strength)
         {
-            int per = Math.Max(2, 16 / s.Count);
+            int per = Math.Max(2, 16 / s.Curves);
             V3[] low = s.Ring(0, per), high = s.Ring(1, per);
             Func<V3, Vector3> world = v => main.ToWorld(place.Apply(v));
             for (int k = 0; k < low.Length; k++)

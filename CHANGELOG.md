@@ -9,11 +9,28 @@
 - With "Same cross-section at both ends" on, a match now changes both ends. Before, it changed one end and switched
   that option off. Side handles are still matched only on the end that touches the other part.
 
+**Points**
+- Each end can have its own number of points. Switch "Same cross-section at both ends" off, and + and - change only the
+  edited end. Switching it on again gives both ends the higher number.
+- Right-click on a match button also changes only the edited end then.
+- Changing from 8 to 16 points could put points in the middle of the part.
+
+**Nose cone**
+- Both ends keep their curves. The wide end is not changed any more, so it still fits the part it was matched to, and
+  the points of the tip keep the outline they had, down to the tip.
+
+**Look**
+- Where a sharp edge begins along the part, it now fades in. Before, the shading jumped from smooth to sharp and left a
+  notch. Only the look changes, not the shape.
+
 **Experimental (new section at the bottom of the panel, closed at first)**
 - Match size, curvature or both by closest position: each point goes to the nearest place on the attached part's edge,
   but only if that is within the threshold you set.
 - Collapse points vertically (one straight line along Z) or horizontally (along X): the selected points, or the
   whole end.
+
+Craft with different numbers of points on the two ends need this version. In older ones such a part falls back to a plain
+cylinder.
 
 ## 1.2.0 (2026-12-30)
 **Turning the ends**

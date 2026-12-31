@@ -95,11 +95,11 @@ The line below the buttons shows the part's volume, mass and price.
 | Button | What it does |
 |---|---|
 | Bottom end, Top end | Which end you are editing |
-| Same cross-section at both ends | Changes to the outline go to both ends |
+| Same cross-section at both ends | Changes to the outline go to both ends. Needs the same number of points on both: switching it on gives both ends the higher number |
 | Outline: Round, Oval, Box, Flat side | Ready-made outlines. The width and the number of points stay the same |
 | Side walls: Straight | Straight lines between the two ends |
 | Side walls: Square | Side handles at a right angle to the end faces, which gives smooth curves |
-| Nose at top or bottom | Makes a nose cone with its tip on the edited end. If the other end is already a tip, the tip moves over |
+| Nose at top or bottom | Makes a nose cone with its tip on the edited end. If the other end is already a tip, the tip moves over. The wide end stays as it is, and the outline of the tip end lives on close to the tip |
 | Match: Size, Curvature, Both | Only if another part of this mod is attached to the edited end. Takes over its outline, the direction of its walls, or both |
 
 Matching keeps your number of points, so with fewer points than the other part it can be slightly off. **Right-click** a
@@ -126,7 +126,7 @@ Parts stacked on the end follow it. The rings follow the turned face.
 |---|---|
 | 1, 2, 3 ... | Selects that point. Shift or Ctrl+click selects several |
 | All, One | All points of the end, or back to one |
-| - and + | Fewer or more points per end, 4 to 16, always an even number. Fewer points lose detail |
+| - and + | Fewer or more points, 4 to 16, always an even number. Fewer points lose detail. Changes both ends while "Same cross-section at both ends" is on, otherwise only the edited end |
 | Copy point to: X opposite, Z opposite | Gives the opposite point the same values, mirrored |
 | Copy point to: All radially | Gives every point of the end the same values |
 

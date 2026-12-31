@@ -103,7 +103,7 @@ Alt+click copies a part with its shape and holes, and KSP symmetry works as usua
   With Procedural Parts installed its texture sets are offered; without it, one plain metal set.
 - A strong tilt on a short part can make its walls cross. More length helps.
 - Many holes in one part make editing slow: about a second per change for 128, much longer beyond that.
-- 4 to 16 points per end (even numbers).
+- 4 to 16 points per end (even numbers). The two ends may differ.
 - Reducing the point count loses detail.
 - Nose cone puts the tip on the selected end. If the other end is already a point, the tip moves over.
 - RP-1 tooling of tanks uses the widest width and the length, so odd shapes are not charged extra, but wide, thin

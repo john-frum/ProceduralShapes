@@ -20,7 +20,7 @@ namespace ProceduralShapes
             const int along = 16;
             double largest = 0;
             for (int i = 0; i <= along; i++)
-                largest = Math.Max(largest, Diameter(shape.Ring((double)i / along, 256 / shape.Count)));
+                largest = Math.Max(largest, Diameter(shape.Ring((double)i / along, 256 / shape.Curves)));
             return Math.Min(largest, shape.Width());        // never dearer than by the widest measure
         }
 

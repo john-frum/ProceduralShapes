@@ -42,8 +42,10 @@ namespace ProceduralShapes
         {
             if (newEnd == end) return;
             var moved = new List<int>();
-            foreach (int sel in selection) moved.Add(Shape.Id(newEnd, sel % Shape.MaxNodes));
-            primary = Shape.Id(newEnd, node);
+            // To the points in the same place, or the closest ones if that end has another number of points.
+            Func<int, int> opposite = id => id / Shape.MaxNodes == newEnd ? id : Shape.Id(newEnd, tank.Shape.Across(1 - newEnd, id % Shape.MaxNodes));
+            foreach (int sel in selection) moved.Add(opposite(sel));
+            primary = opposite(primary);
             selection.Clear();
             selection.UnionWith(moved);
             gimbalKind = Kind.Node;
@@ -52,7 +54,7 @@ namespace ProceduralShapes
 
         void StepPoint(int direction)
         {
-            SelectOnly(Shape.Id(end, (node + direction + tank.Shape.Count) % tank.Shape.Count));
+            SelectOnly(Shape.Id(end, (node + direction + tank.Shape.CountAt(end)) % tank.Shape.CountAt(end)));
             gimbalKind = Kind.Node;
         }
 
@@ -65,13 +67,13 @@ namespace ProceduralShapes
 
         void SelectAll()
         {
-            for (int n = 0; n < tank.Shape.Count; n++) selection.Add(Shape.Id(end, n));
+            for (int n = 0; n < tank.Shape.CountAt(end); n++) selection.Add(Shape.Id(end, n));
             text.Clear();
         }
 
         void ToggleSelectAll()
         {
-            for (int n = 0; n < tank.Shape.Count; n++)
+            for (int n = 0; n < tank.Shape.CountAt(end); n++)
                 if (!selection.Contains(Shape.Id(end, n))) { SelectAll(); return; }
             SelectOnly(primary);
         }
@@ -79,11 +81,32 @@ namespace ProceduralShapes
         void ChangeCount(int change)
         {
             Shape s = tank.Shape;
-            int count = s.Count + change;
+            int count = s.CountAt(end) + change;
             if (count < Shape.MinNodes || count > Shape.MaxNodes) return;
-            s.SetNodeCount(count);
-            Reselect(Shape.Id(end, node < s.Count ? node : 0));
+            SetCount(s, count);
+            Reselect(Shape.Id(end, node < count ? node : 0));
             Commit();
+            if (!linkEnds) Say("Bottom end: " + s.CountAt(0) + " points, top end: " + s.CountAt(1));
+        }
+
+        // Both ends while they have the same cross-section, or else only the edited one.
+        void SetCount(Shape s, int count)
+        {
+            if (linkEnds) s.SetNodeCount(count);
+            else s.SetNodeCount(end, count);
+        }
+
+        void ToggleLink()
+        {
+            Shape s = tank.Shape;
+            linkEnds = !linkEnds;
+            if (!linkEnds || s.SameCounts) return;
+            // The higher number, so that neither end loses detail.
+            int count = Math.Max(s.CountAt(0), s.CountAt(1));
+            s.SetNodeCount(count);
+            text.Clear();
+            Commit();
+            Say("Both ends now have " + count + " points");
         }
 
         void SetHollow(bool hollow) { tank.Shape.Hollow = hollow; Commit(); }
@@ -109,10 +132,12 @@ namespace ProceduralShapes
             ModuleShapedTank other = tank.Neighbour(end, out otherEnd);
             if (other == null) { Say("No procedural shape part on this end"); return; }
             Shape s = tank.Shape.Copy();
-            points &= s.Count != other.Shape.Count;
-            if (points) s.SetNodeCount(other.Shape.Count);
+            int theirs = other.Shape.CountAt(otherEnd);
+            points &= s.CountAt(end) != theirs;
+            if (points) SetCount(s, theirs);
+            int count = s.CountAt(end);
             var matched = new List<int>();
-            for (int n = 0; n < s.Count; n++) matched.Add(n);
+            for (int n = 0; n < count; n++) matched.Add(n);
             if (closest)
             {
                 double reach = Settings.MatchDistance;
@@ -131,20 +156,20 @@ namespace ProceduralShapes
                 if (size && s.Hollow && other.Shape.Hollow) s.Wall[1 - end] = s.Wall[end];
             }
             tank.Shape = s;
-            if (points) Reselect(Shape.Id(end, node < s.Count ? node : 0));
+            if (points) Reselect(Shape.Id(end, node < count ? node : 0));
             text.Clear();
             Commit();
-            if (closest) Say("Matched " + matched.Count + " of " + s.Count + " points" + (linkEnds ? ", on both ends" : "")
-                + (matched.Count < s.Count ? "; the others are further away than " + Number(Settings.MatchDistance) + " m" : ""));
-            else if (points) Say("Matched, now with " + s.Count + " points");
-            else if (s.Count < other.Shape.Count) Say("Matched with " + s.Count + " points; the other part has " + other.Shape.Count);
+            if (closest) Say("Matched " + matched.Count + " of " + count + " points" + (linkEnds ? ", on both ends" : "")
+                + (matched.Count < count ? "; the others are further away than " + Number(Settings.MatchDistance) + " m" : ""));
+            else if (points) Say("Matched, now with " + count + " points");
+            else if (count < theirs) Say("Matched with " + count + " points; the other part has " + theirs);
         }
 
         // Joins the selected points on one line, or all points of this end if only one or none is selected.
         void Collapse(bool alongZ)
         {
             var all = new List<int>();
-            for (int n = 0; n < tank.Shape.Count; n++) all.Add(Shape.Id(end, n));
+            for (int n = 0; n < tank.Shape.CountAt(end); n++) all.Add(Shape.Id(end, n));
             bool whole = Single || all.TrueForAll(selection.Contains);
             Shape s = tank.Shape.Copy();
             s.Collapse(whole ? all : Ids(Targets(linkEnds)), alongZ);
@@ -180,8 +205,8 @@ namespace ProceduralShapes
         void RestoreSymmetry(MirrorPlane plane)
         {
             bool chosen = selection.Count > 0 && (plane == MirrorPlane.X
-                ? Math.Abs(Math.Cos(tank.Shape.Angle(node))) : Math.Abs(Math.Sin(tank.Shape.Angle(node)))) > 1e-6;
-            tank.Shape.RestoreSymmetry(plane, chosen ? node : -1);
+                ? Math.Abs(Math.Cos(tank.Shape.Angle(end, node))) : Math.Abs(Math.Sin(tank.Shape.Angle(end, node)))) > 1e-6;
+            tank.Shape.RestoreSymmetry(plane, chosen ? node : -1, end);
             Say("Symmetric across " + plane + (chosen ? ", like the side of point " + (node + 1) : ", halfway between both sides"));
             text.Clear();
             Commit();
@@ -211,8 +236,8 @@ namespace ProceduralShapes
             Commit();
         }
 
-        void NoseCone() { tank.Shape.NoseCone(end); linkEnds = false; text.Clear(); Commit(); }
-        void ResetShape() { tank.ResetShape(); text.Clear(); }
+        void NoseCone() { tank.Shape.NoseCone(end); linkEnds = false; Prune(tank.Shape); text.Clear(); Commit(); }
+        void ResetShape() { tank.ResetShape(); Prune(tank.Shape); text.Clear(); }
 
         // Point counts that divide the number of points, for radial symmetry.
         List<int> Orders()
@@ -274,7 +299,7 @@ namespace ProceduralShapes
                 {
                     if (e != end && !linkEnds) continue;
                     var all = new List<Target>();
-                    for (int n = 0; n < s.Count; n++) all.Add(new Target { Id = Shape.Id(e, n) });
+                    for (int n = 0; n < s.CountAt(e); n++) all.Add(new Target { Id = Shape.Id(e, n) });
                     s.Set(all, Param.Radius, radius);
                     s.Set(all, Param.Slide, 0);
                 }
@@ -446,7 +471,7 @@ namespace ProceduralShapes
         // Greyed out while no point is selected.
         void PointRows(bool compact)
         {
-            bool onMirror = symmetry.Mode == Symmetry.Mirror && tank.Shape.OnMirror(node, symmetry);
+            bool onMirror = symmetry.Mode == Symmetry.Mirror && tank.Shape.OnMirror(end, node, symmetry);
             foreach (Field f in PointFields())
             {
                 // A point on the mirror line cannot leave it sideways.
@@ -539,7 +564,7 @@ namespace ProceduralShapes
             if (Section("end", "End shape: " + EndName))
             {
                 SetEnd(GUILayout.Toolbar(end, new[] { "Bottom end", "Top end" }));
-                linkEnds = GUILayout.Toggle(linkEnds, "Same cross-section at both ends" + Settings.Hint("linkEnds"));
+                if (GUILayout.Toggle(linkEnds, "Same cross-section at both ends" + Settings.Hint("linkEnds")) != linkEnds) ToggleLink();
                 GUILayout.BeginHorizontal();
                 GUILayout.Label(new GUIContent("Outline:", "Ready-made cross-sections. Width and number of points stay the same"), GUILayout.Width(100));
                 if (GUILayout.Button("Round")) ApplyProfile(Profile.Round);
@@ -580,9 +605,9 @@ namespace ProceduralShapes
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button(new GUIContent("All", "Select all points of this end"))) SelectAll();
                 if (GUILayout.Button(new GUIContent("One", "Back to one point. Shift or Ctrl+click adds points"))) SelectOnly(primary);
-                GUILayout.Label("Per end: " + tank.Shape.Count, GUILayout.Width(80));
-                if (GUILayout.Button(new GUIContent("-", "Fewer points"), GUILayout.Width(40))) ChangeCount(-2);
-                if (GUILayout.Button(new GUIContent("+", "More points"), GUILayout.Width(40))) ChangeCount(2);
+                GUILayout.Label(new GUIContent((linkEnds ? "Per end: " : "This end: ") + tank.Shape.CountAt(end), CountTip), GUILayout.Width(80));
+                if (GUILayout.Button(new GUIContent("-", "Fewer points\n" + CountTip), GUILayout.Width(40))) ChangeCount(-2);
+                if (GUILayout.Button(new GUIContent("+", "More points\n" + CountTip), GUILayout.Width(40))) ChangeCount(2);
                 GUILayout.EndHorizontal();
                 GUILayout.BeginHorizontal();
                 GUILayout.Label("Copy point to:", GUILayout.Width(100));
@@ -628,6 +653,7 @@ namespace ProceduralShapes
         const string ClosestBothTip = "Match size and curvature by closest position,\nfor the points within the threshold";
         const string CollapseTip = "For the selected points, or for the whole end\nif fewer than two are selected";
 
+        const string CountTip = "On both ends while they have the same cross-section,\notherwise only on the edited end";
         const string LockTip = "Locked: the ends keep their direction.\nUnlocked: turn them with the rings, the sliders,\nor by pulling points along the part";
         const string SquareTip = "Side handles at a right angle to the end faces";
         const string RestoreTip = "Make the whole part the same on both sides again.\nThe side of the selected point is kept";
@@ -741,7 +767,7 @@ namespace ProceduralShapes
                 GUILayout.BeginHorizontal();
                 if (Icon("end-bottom", "Edit bottom end" + Settings.Hint("switchEnd"), end == 0)) SetEnd(0);
                 if (Icon("end-top", "Edit top end" + Settings.Hint("switchEnd"), end == 1)) SetEnd(1);
-                if (Icon("link", "Same cross-section at both ends" + Settings.Hint("linkEnds"), linkEnds)) linkEnds = !linkEnds;
+                if (Icon("link", "Same cross-section at both ends" + Settings.Hint("linkEnds"), linkEnds)) ToggleLink();
                 GUILayout.FlexibleSpace();
                 GUI.enabled = viewNeighbour;
                 if (Icon("match-size", "Match the attached part's size" + Settings.Hint("matchSize") + MatchPointsTip)) MatchClicked(true, false);
@@ -782,9 +808,9 @@ namespace ProceduralShapes
                 if (Icon("copy-z", "Copy to the opposite point across Z" + Settings.Hint("copyZ"))) CopyOpposite(MirrorPlane.Z);
                 if (Icon("copy-radial", "Copy to all points radially" + Settings.Hint("copyRadial"))) CopyRadial();
                 GUILayout.FlexibleSpace();
-                if (Icon("minus", "Fewer points" + Settings.Hint("fewerPoints"))) ChangeCount(-2);
-                GUILayout.Label(new GUIContent(tank.Shape.Count.ToString(), "Points per end"), GUILayout.Width(22));
-                if (Icon("plus", "More points" + Settings.Hint("morePoints"))) ChangeCount(2);
+                if (Icon("minus", "Fewer points" + Settings.Hint("fewerPoints") + "\n" + CountTip)) ChangeCount(-2);
+                GUILayout.Label(new GUIContent(tank.Shape.CountAt(end).ToString(), "Points of this end. " + CountTip), GUILayout.Width(22));
+                if (Icon("plus", "More points" + Settings.Hint("morePoints") + "\n" + CountTip)) ChangeCount(2);
                 GUILayout.EndHorizontal();
             }
 
@@ -865,7 +891,7 @@ namespace ProceduralShapes
                 viewMessage = message.Length > 0;
                 viewFolded = "," + string.Join(",", new List<string>(Settings.Folded).ToArray()) + ",";
                 viewMode = symmetry.Mode;
-                viewCount = tank.Shape.Count;
+                viewCount = tank.Shape.CountAt(end);
                 // A GUILayout window never shrinks by itself, so reset its size when the content changes.
                 string now = string.Join(",", new[] { viewCompact.ToString(), viewSettings.ToString(), viewSingle.ToString(), viewHollow.ToString(),
                     viewNeighbour.ToString(), (viewMessage && !cutsOpen).ToString(), cutIndex.ToString(), viewMode.ToString(), viewCount.ToString(), viewFolded, message });
@@ -954,7 +980,7 @@ namespace ProceduralShapes
             else if (Pressed("showAll")) ToggleShowAll();
             else if (Pressed("hideHandles")) ToggleHidden();
             else if (Pressed("symmetry")) symmetry.Mode = (Symmetry)(((int)symmetry.Mode + 1) % 3);
-            else if (Pressed("linkEnds")) linkEnds = !linkEnds;
+            else if (Pressed("linkEnds")) ToggleLink();
             else if (Pressed("switchEnd")) SetEnd(1 - end);
             else if (Pressed("previousPoint")) StepPoint(-1);
             else if (Pressed("nextPoint")) StepPoint(1);
