@@ -64,6 +64,101 @@ class Tests
         return v;
     }
 
+    // Matching by the closest position, linked ends, and points collapsed onto a line.
+    static void Closest(Func<Shape, Shape, Func<V3, V3>, double> stray)
+    {
+        Func<V3, V3> up = v => new V3(v.x, v.y - 3, v.z);
+        foreach (int theirs in new[] { 4, 8 })
+            foreach (int count in new[] { 4, 8, 12 })
+            {
+                var them = new Shape(2, 4); them.SetNodeCount(theirs); them.ApplyProfile(1, Profile.Oval);
+                var s = new Shape(2.2, 2); s.SetNodeCount(count);
+                var before = new List<V3>(); for (int n = 0; n < count; n++) before.Add(s.NodePos(0, n));
+                int size = s.MatchSizeNear(0, them, 1, up, 1).Count, curve = s.MatchCurvatureNear(0, them, 1, up, 1).Count;
+                double off = stray(s, them, up);
+                Check(size == count && curve == count && off < 0.03, count + " points on the closest places of " + theirs + ", off by " + off.ToString("F4"));
+                bool closest = true;
+                foreach (V3 v in them.Ring(1, 40))
+                    for (int n = 0; n < count; n++) closest &= (before[n] - s.NodePos(0, n)).Length <= (before[n] - up(v)).Length + 1e-3;
+                Check(closest, "no other place on the edge is closer, " + count + " to " + theirs);
+            }
+
+        // Only what is within reach changes.
+        var round = new Shape(2, 4);
+        var part = new Shape(2.2, 2); part.Nodes[0, 1][Param.Radius] = 1.6; part.Nodes[0, 1][Param.OutAngle] = part.Nodes[0, 1][Param.InAngle] = 7; part.Nodes[0, 1][Param.Flare] = 9;
+        var near = part.MatchSizeNear(0, round, 1, up, 0.25);
+        Check(near.Count == 3 && !near.Contains(1) && part.Nodes[0, 1][Param.Radius] == 1.6 && Near(part.Nodes[0, 0][Param.Radius], 1, 1e-6), "a point out of reach stays");
+        near = part.MatchCurvatureNear(0, round, 1, up, 0.25);
+        Node far = part.Nodes[0, 1];
+        Check(near.Count == 3 && far[Param.OutAngle] == 7 && far[Param.InAngle] == 7 && far[Param.Flare] == 9 && far[Param.OutLength] == 1, "its curves stay too");
+        Check(Math.Abs(part.Nodes[0, 0][Param.OutAngle]) < 1 && Math.Abs(part.Nodes[0, 0][Param.InAngle]) < 1 && part.Nodes[0, 0].mode != HandleMode.Free, "the curve beside it follows the edge");
+        string same = part.Serialize();
+        Check(new Shape(9, 2).MatchSizeNear(0, round, 1, up, 0.25).Count == 0 && part.MatchCurvatureNear(0, new Shape(9, 4), 1, up, 0.25).Count == 0 && part.Serialize() == same, "nothing within reach, nothing changes");
+        var aside = new Shape(2.2, 2); near = aside.MatchSizeNear(0, round, 1, v => new V3(v.x + 0.5, v.y - 3, v.z), 0.45);
+        Check(!near.Contains(2) && near.Contains(0) && Near(aside.Nodes[0, 0][Param.Radius], 1.5, 1e-3), "the edge is taken where it really is");
+
+        // Turned and mirrored parts.
+        Shape low = Odd(6); low.SetTilt(1, 20, -10); low.Twist[1] = 33;
+        var top = new Shape(1.5, 2, 8); top.SetTilt(0, 15, 5); top.Twist[0] = -20;
+        foreach (bool mirror in new[] { false, true })
+        {
+            // Placed so that both faces lie on each other.
+            M3 mine = top.Frame(0), other = low.Frame(1);
+            Func<V3, V3> map = v => { V3 q = other.Inverse(v - low.Center(1)); if (mirror) q.x = -q.x; return top.Center(0) + mine.Apply(q); };
+            Shape s = top.Copy();
+            int all = s.MatchSizeNear(0, low, 1, map, 5).Count; s.MatchCurvatureNear(0, low, 1, map, 5);
+            double off = stray(s, low, map);
+            Check(all == 8 && off < 0.04, "closest position on turned ends" + (mirror ? ", mirrored" : "") + ", off by " + off.ToString("F4"));
+        }
+        // A tip and a line as neighbours.
+        var tip = new Shape(2, 4); tip.NoseCone(1);
+        var flat = new Shape(2, 4, 8); flat.Collapse(Ids(16, 17, 18, 19, 20, 21, 22, 23), true);
+        foreach (Shape thin in new[] { tip, flat })
+        {
+            var s = new Shape(1, 2, 8);
+            s.MatchSizeNear(0, thin, 1, up, 5); s.MatchCurvatureNear(0, thin, 1, up, 5);
+            bool good = !double.IsNaN(Vol(s)) && Vol(s) > 0;
+            for (int n = 0; n < 8; n++) { foreach (double v in s.Nodes[0, n].v) good &= !double.IsNaN(v) && !double.IsInfinity(v); good &= Math.Abs(s.NodePos(0, n).x) < 1e-9; }
+            Check(good, "closest position on a " + (thin == tip ? "tip" : "line"));
+        }
+
+        // Both ends the same: the matched cross-section goes to the other end, the side handles do not.
+        var oval = new Shape(3, 4, 8); oval.ApplyProfile(1, Profile.Oval); oval.Nodes[1, 0][Param.Flare] = 12;
+        var linked = new Shape(1, 2, 8);
+        linked.MatchSize(0, oval, 1, up); linked.MatchCurvature(0, oval, 1, up); linked.CopyToOtherEnd(0, Ids(0, 1, 2, 3, 4, 5, 6, 7), true, true);
+        double gap = 0; V3[] bottom = linked.Ring(0, 12), upper = linked.Ring(1, 12);
+        for (int i = 0; i < bottom.Length; i++) gap = Math.Max(gap, (upper[i] - bottom[i] - new V3(0, 2, 0)).Length);
+        Check(gap < 1e-9 && stray(linked, oval, up) < 0.01 && linked.Nodes[0, 0][Param.Flare] != 0 && linked.Nodes[1, 0][Param.Flare] == 0, "a match goes to both ends");
+
+        // Collapsing.
+        foreach (int count in new[] { 4, 6, 8, 16 })
+            foreach (bool alongZ in new[] { true, false })
+            {
+                Shape s = Odd(count); string bottomBefore = s.NodePos(0, 0).x + ";" + s.NodePos(0, 1).z;
+                var ids = new List<int>(); for (int n = 0; n < count; n++) ids.Add(Shape.Id(1, n));
+                var kept = new List<double>(); for (int n = 0; n < count; n++) kept.Add(alongZ ? s.NodePos(1, n).z : s.NodePos(1, n).x);
+                s.Collapse(ids, alongZ);
+                double low0 = 1e9, high0 = -1e9; bool stay = true;
+                foreach (V3 v in s.Ring(1, 12)) { double x = alongZ ? v.x : v.z; low0 = Math.Min(low0, x); high0 = Math.Max(high0, x); }
+                for (int n = 0; n < count; n++) stay &= Math.Abs(kept[n] - (alongZ ? s.NodePos(1, n).z : s.NodePos(1, n).x)) < 1e-9;
+                MeshData mesh = MeshData.Build(s); bool sound = mesh.Volume > 0;
+                foreach (V3 v in mesh.Vertices) sound &= !double.IsNaN(v.x + v.y + v.z);
+                foreach (V3 v in mesh.Normals) sound &= !double.IsNaN(v.x + v.y + v.z);
+                Check(high0 - low0 < 1e-6 && stay && sound && bottomBefore == s.NodePos(0, 0).x + ";" + s.NodePos(0, 1).z,
+                    "collapse along " + (alongZ ? "Z" : "X") + ", " + count + " points, " + (high0 - low0).ToString("E1") + " wide");
+            }
+        var side = new Shape(2, 2, 8); side.Collapse(Ids(7, 0, 1), true);
+        V3[] edge = side.Ring(0, 10); double lowest = 1e9, highest = -1e9;
+        for (int q = 0; q < 8; q++) for (int i = 0; i <= 10; i++) if (q == 7 || q == 0) { double x = edge[q * 11 + i].x; lowest = Math.Min(lowest, x); highest = Math.Max(highest, x); }
+        Check(highest - lowest < 1e-6 && Near(side.NodePos(0, 0).x, (1 + Math.Sqrt(2)) / 3, 1e-6) && Same(side.NodePos(0, 4), new Shape(2, 2, 8).NodePos(0, 4)), "collapsing some points makes one flat side");
+        var once = side.Serialize(); side.Collapse(Ids(3), true);
+        Check(side.Serialize() == once, "one point alone has nothing to join");
+        var both = new Shape(2, 2); both.Collapse(Ids(0, 1, 2, 3, 16, 17, 18, 19), true);
+        Check(Math.Abs(Vol(both)) < 1e-6, "both ends flat the same way have no volume");
+        both = new Shape(2, 2); both.Collapse(Ids(0, 1, 2, 3), true); both.Collapse(Ids(16, 17, 18, 19), false);
+        Check(Vol(both) > 0.5, "flat crosswise, they do");
+    }
+
     static void Cutting()
     {
         var s = new Shape(1.25, 2); double full = Vol(s), r = 0.25;
@@ -477,6 +572,8 @@ class Tests
                 Check(fit.Count == mineCount && miss < 0.03 && far == fit.Nodes[1, 0][Param.Radius] + ";" + fit.Nodes[1, 1][Param.Radius],
                       mineCount + " points match " + theirs + ", off by " + miss.ToString("F4"));
             }
+
+        Closest(stray);
 
         // Handles of points on a mirror line move both ways, and past the old limit of 2.
         foreach (MirrorPlane plane in new[] { MirrorPlane.X, MirrorPlane.Z, MirrorPlane.Both })

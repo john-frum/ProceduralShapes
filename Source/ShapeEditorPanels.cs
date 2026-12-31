@@ -13,7 +13,7 @@ namespace ProceduralShapes
         const float FullWidth = 440, CompactWidth = 292;
         const string Control = "PPS_";          // prefix of our text boxes
         string tooltip = "", layout = "";
-        bool unfocus, typing, ownFocus, cutFocus, opacityChanged;
+        bool unfocus, typing, ownFocus, cutFocus, settingsChanged;
         // What the window's set of controls depends on. Fixed at each Layout event, because
         // IMGUI requires the same controls in the click or repaint event that follows.
         bool viewCompact, viewSingle, viewHollow, viewNeighbour, viewMessage, viewSettings;
@@ -96,31 +96,69 @@ namespace ProceduralShapes
         }
 
         // A match button was clicked. With the right mouse button, the number of points is matched too.
-        void MatchClicked(bool size, bool curvature) => Match(size, curvature, Event.current.button == 1);
+        void MatchClicked(bool size, bool curvature, bool closest = false) => Match(size, curvature, Event.current.button == 1, closest);
 
         const string MatchPointsTip = "\nRight-click: also take over its number of points";
 
-        // Fits this end to the neighbour. The number of points stays as it is, unless asked for.
-        void Match(bool size, bool curvature, bool points = false)
+        // Fits this end to the neighbour, and the other end too while both have the same cross-section.
+        // The number of points stays as it is, unless asked for. closest: each point goes to the nearest
+        // place on the neighbour's edge, but only if that is within the distance set in the panel.
+        void Match(bool size, bool curvature, bool points = false, bool closest = false)
         {
             int otherEnd;
             ModuleShapedTank other = tank.Neighbour(end, out otherEnd);
             if (other == null) { Say("No procedural shape part on this end"); return; }
-            Shape s = tank.Shape;
+            Shape s = tank.Shape.Copy();
             points &= s.Count != other.Shape.Count;
-            if (points)
+            if (points) s.SetNodeCount(other.Shape.Count);
+            var matched = new List<int>();
+            for (int n = 0; n < s.Count; n++) matched.Add(n);
+            if (closest)
             {
-                s.SetNodeCount(other.Shape.Count);
-                Reselect(Shape.Id(end, node < s.Count ? node : 0));
+                double reach = Settings.MatchDistance;
+                if (size) matched = s.MatchSizeNear(end, other.Shape, otherEnd, tank.MapFrom(other), reach);
+                if (curvature) matched = s.MatchCurvatureNear(end, other.Shape, otherEnd, tank.MapFrom(other), reach);
+                if (matched.Count == 0) { Say("No point is within " + Number(reach) + " m of the attached part's edge"); return; }
             }
-            if (size) s.MatchSize(end, other.Shape, otherEnd, tank.MapFrom(other));
-            if (curvature) s.MatchCurvature(end, other.Shape, otherEnd, tank.MapFrom(other));
-            // Otherwise the next edit would copy this end onto the other one.
-            linkEnds = false;
+            else
+            {
+                if (size) s.MatchSize(end, other.Shape, otherEnd, tank.MapFrom(other));
+                if (curvature) s.MatchCurvature(end, other.Shape, otherEnd, tank.MapFrom(other));
+            }
+            if (linkEnds)
+            {
+                s.CopyToOtherEnd(end, matched, size, curvature);
+                if (size && s.Hollow && other.Shape.Hollow) s.Wall[1 - end] = s.Wall[end];
+            }
+            tank.Shape = s;
+            if (points) Reselect(Shape.Id(end, node < s.Count ? node : 0));
             text.Clear();
             Commit();
-            if (points) Say("Matched, now with " + s.Count + " points");
+            if (closest) Say("Matched " + matched.Count + " of " + s.Count + " points" + (linkEnds ? ", on both ends" : "")
+                + (matched.Count < s.Count ? "; the others are further away than " + Number(Settings.MatchDistance) + " m" : ""));
+            else if (points) Say("Matched, now with " + s.Count + " points");
             else if (s.Count < other.Shape.Count) Say("Matched with " + s.Count + " points; the other part has " + other.Shape.Count);
+        }
+
+        // Joins the selected points on one line, or all points of this end if only one or none is selected.
+        void Collapse(bool alongZ)
+        {
+            var all = new List<int>();
+            for (int n = 0; n < tank.Shape.Count; n++) all.Add(Shape.Id(end, n));
+            bool whole = Single || all.TrueForAll(selection.Contains);
+            Shape s = tank.Shape.Copy();
+            s.Collapse(whole ? all : Ids(Targets(linkEnds)), alongZ);
+            if (Math.Abs(MeshData.Build(s).Volume) < 0.001 * Math.Abs(MeshData.Build(tank.Shape).Volume))
+            {
+                Say("That would leave the part without any volume.\nKeep the other end open, or flatten it the other way");
+                return;
+            }
+            // As with a nose cone: both ends flat would leave nothing.
+            if (whole) linkEnds = false;
+            tank.Shape = s;
+            text.Clear();
+            Commit();
+            Say(whole ? "Collapsed the whole " + (end == 0 ? "bottom" : "top") + " end" : "Collapsed the selected points");
         }
 
         void ApplyProfile(Profile profile)
@@ -270,6 +308,12 @@ namespace ProceduralShapes
             F("Twist", "twist", tank.Shape.Twist[end], -180, 180, v => { tank.Shape.Twist[end] = Math.Max(-Shape.MaxTwist, Math.Min(Shape.MaxTwist, v)); Commit(); })
         };
 
+        Field DistanceField() => F("Threshold", "threshold", Settings.MatchDistance, 0, 2, v =>
+        {
+            Settings.MatchDistance = Mathf.Clamp((float)v, 0, Settings.MaxMatchDistance);
+            settingsChanged = true;
+        });
+
         // Back in the middle and level.
         void LevelEnd()
         {
@@ -365,7 +409,7 @@ namespace ProceduralShapes
             float opacity = Mathf.Round(GUILayout.HorizontalSlider(Settings.Opacity, 0, 100, GUILayout.Width(130)));
             GUILayout.Label(opacity.ToString("0") + "%", GUILayout.Width(45));
             GUILayout.EndHorizontal();
-            if (opacity != Settings.Opacity) { Settings.Opacity = opacity; opacityChanged = true; }
+            if (opacity != Settings.Opacity) { Settings.Opacity = opacity; settingsChanged = true; }
 
             if (GUILayout.Toggle(Settings.OpenOnRightClick, "Open on right-click") != Settings.OpenOnRightClick) ToggleRightClick();
         }
@@ -381,10 +425,11 @@ namespace ProceduralShapes
             Settings.Save();
         }
 
-        // A heading that folds its section away. The choice is remembered.
-        bool Section(string name, string title)
+        // A heading that folds its section away. The choice is remembered: the list holds the sections that
+        // are not as they start out.
+        bool Section(string name, string title, bool startsOpen = true)
         {
-            bool open = !viewFolded.Contains("," + name + ",");
+            bool open = viewFolded.Contains("," + name + ",") != startsOpen;
             if (GUILayout.Button(new GUIContent((open ? "-  " : "+  ") + title, open ? "" : "Click to open"), headerStyle, GUILayout.Height(20)))
             {
                 if (!Settings.Folded.Remove(name)) Settings.Folded.Add(name);
@@ -557,7 +602,31 @@ namespace ProceduralShapes
                 GUILayout.EndHorizontal();
                 PointRows(false);
             }
+
+            if (Section("experimental", "Experimental", false))
+            {
+                GUI.enabled = viewNeighbour;
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(new GUIContent("Match closest:", ClosestTip), GUILayout.Width(100));
+                if (GUILayout.Button(new GUIContent("Size", ClosestSizeTip + MatchPointsTip))) MatchClicked(true, false, true);
+                if (GUILayout.Button(new GUIContent("Curvature", ClosestCurveTip + MatchPointsTip))) MatchClicked(false, true, true);
+                if (GUILayout.Button(new GUIContent("Both", ClosestBothTip + MatchPointsTip))) MatchClicked(true, true, true);
+                GUILayout.EndHorizontal();
+                GUI.enabled = true;
+                Row(DistanceField(), false);
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(new GUIContent("Collapse points:", CollapseTip), GUILayout.Width(100));
+                if (GUILayout.Button(new GUIContent("Vertically (Z)", "One straight line along the Z axis\n" + CollapseTip))) Collapse(true);
+                if (GUILayout.Button(new GUIContent("Horizontally (X)", "One straight line along the X axis\n" + CollapseTip))) Collapse(false);
+                GUILayout.EndHorizontal();
+            }
         }
+
+        const string ClosestTip = "Fit this end to the part attached to it. Only points closer\nto its edge than the threshold (in metres) change";
+        const string ClosestSizeTip = "Match size by closest position:\nmoves each point to the nearest place on the attached part's edge,\nif it is within the threshold";
+        const string ClosestCurveTip = "Match curvature by closest position:\ngives each point the curve of the nearest place on the attached part's edge,\nif it is within the threshold. The points stay where they are";
+        const string ClosestBothTip = "Match size and curvature by closest position,\nfor the points within the threshold";
+        const string CollapseTip = "For the selected points, or for the whole end\nif fewer than two are selected";
 
         const string LockTip = "Locked: the ends keep their direction.\nUnlocked: turn them with the rings, the sliders,\nor by pulling points along the part";
         const string SquareTip = "Side handles at a right angle to the end faces";
@@ -728,6 +797,21 @@ namespace ProceduralShapes
                 if (Icon("mode-broken", "Handles broken: sharp corner", mode == HandleMode.Free)) SetHandleMode(HandleMode.Free);
                 GUILayout.EndHorizontal();
                 PointRows(true);
+            }
+
+            if (Section("experimental", "Experimental", false))
+            {
+                Row(DistanceField(), true);
+                GUILayout.BeginHorizontal();
+                GUI.enabled = viewNeighbour;
+                if (Icon("near-size", ClosestSizeTip + MatchPointsTip)) MatchClicked(true, false, true);
+                if (Icon("near-curve", ClosestCurveTip + MatchPointsTip)) MatchClicked(false, true, true);
+                if (Icon("near-both", ClosestBothTip + MatchPointsTip)) MatchClicked(true, true, true);
+                GUI.enabled = true;
+                GUILayout.FlexibleSpace();
+                if (Icon("collapse-z", "Collapse points vertically: one straight line along the Z axis\n" + CollapseTip)) Collapse(true);
+                if (Icon("collapse-x", "Collapse points horizontally: one straight line along the X axis\n" + CollapseTip)) Collapse(false);
+                GUILayout.EndHorizontal();
             }
         }
 

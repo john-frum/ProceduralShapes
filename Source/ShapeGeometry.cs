@@ -995,16 +995,230 @@ namespace ProceduralShapes
                 }
             }
 
+            for (int n = 0; n < Count; n++) Settle(Nodes[end, n]);
+        }
+
+        // The handle mode that fits freely set handles. Ones that are nearly alike become alike.
+        static void Settle(Node node)
+        {
+            if (Math.Abs(node[Param.InAngle] - node[Param.OutAngle]) > 1.5) { node.mode = HandleMode.Free; return; }
+            node[Param.InAngle] = node[Param.OutAngle] = (node[Param.InAngle] + node[Param.OutAngle]) / 2;
+            node.mode = HandleMode.Aligned;
+            if (Math.Abs(node[Param.InLength] - node[Param.OutLength]) > 0.02) return;
+            node[Param.InLength] = node[Param.OutLength] = (node[Param.InLength] + node[Param.OutLength]) / 2;
+            node.mode = HandleMode.Mirrored;
+        }
+
+        // Turns one curve handle along a direction, given the way the outline runs. Its length stays.
+        void PointHandle(int end, int n, bool outgoing, V3 forward)
+        {
+            Param angle = outgoing ? Param.OutAngle : Param.InAngle;
+            Nodes[end, n][angle] = Clamp(angle, Math.Atan2(-V3.Dot(forward, Dir(n)), V3.Dot(forward, Tangent(n))) * 180 / Math.PI);
+        }
+
+        // ---- matching by the closest position ----
+
+        // The neighbour's outline where it really is, in our end's own directions and seen from its centre.
+        V3[] OutlineHere(int end, Shape other, int otherEnd, Func<V3, V3> map, out V3 centre)
+        {
+            M3 frame = Frame(end);
+            V3 mine = Center(end);
+            Func<V3, V3> local = v => { V3 p = frame.Inverse(map(v) - mine); return new V3(p.x, 0, p.z); };
+            var points = new List<V3>();
+            foreach (V3 v in other.Ring(otherEnd, 96))
+            {
+                V3 p = local(v);
+                if (points.Count == 0 || (p - points[points.Count - 1]).Length > 1e-9) points.Add(p);
+            }
+            if (points.Count > 1 && (points[0] - points[points.Count - 1]).Length <= 1e-9) points.RemoveAt(points.Count - 1);
+            M3 theirs = other.Frame(otherEnd);
+            centre = local(other.Center(otherEnd));
+            V3 x = local(other.Center(otherEnd) + theirs.x) - centre, z = local(other.Center(otherEnd) + theirs.z) - centre;
+            if (x.x * z.z - x.z * z.x < 0) points.Reverse();
+            return points.ToArray();
+        }
+
+        // The closest place on an outline: number of the piece, plus how far along it.
+        static double Closest(V3[] outline, V3 p, out V3 found)
+        {
+            double best = double.MaxValue, place = 0;
+            found = outline[0];
+            for (int i = 0; i < outline.Length; i++)
+            {
+                V3 a = outline[i], d = outline[(i + 1) % outline.Length] - a;
+                double square = V3.Dot(d, d), s = square < 1e-18 ? 0 : Math.Max(0, Math.Min(1, V3.Dot(p - a, d) / square));
+                V3 q = a + d * s;
+                double distance = (q - p).Length;
+                if (distance >= best - 1e-12) continue;
+                best = distance;
+                place = i + s;
+                found = q;
+            }
+            return place;
+        }
+
+        // The part of an outline that starts at a place and goes on for so many pieces.
+        static List<V3> Stretch(V3[] outline, double from, double pieces)
+        {
+            int count = outline.Length;
+            Func<double, V3> at = x =>
+            {
+                int i = (int)Math.Floor(x);
+                V3 a = outline[(i % count + count) % count], b = outline[((i + 1) % count + count) % count];
+                return a + (b - a) * (x - i);
+            };
+            var line = new List<V3> { at(from) };
+            Action<V3> add = p => { if ((p - line[line.Count - 1]).Length > 1e-9) line.Add(p); };
+            for (double i = Math.Floor(from) + 1; i < from + pieces; i++) add(at(i));
+            add(at(from + pieces));
+            return line;
+        }
+
+        static double LengthOf(IList<V3> line)
+        {
+            double length = 0;
+            for (int i = 1; i < line.Count; i++) length += (line[i] - line[i - 1]).Length;
+            return length;
+        }
+
+        // Moves each point of one end to the closest place on the neighbour's outline, if that is no
+        // further than reach. Returns the points that were within reach.
+        public List<int> MatchSizeNear(int end, Shape other, int otherEnd, Func<V3, V3> map, double reach)
+        {
+            V3 centre, to;
+            V3[] outline = OutlineHere(end, other, otherEnd, map, out centre);
+            var near = new List<int>();
             for (int n = 0; n < Count; n++)
             {
-                Node node = Nodes[end, n];
-                if (Math.Abs(node[Param.InAngle] - node[Param.OutAngle]) > 1.5) { node.mode = HandleMode.Free; continue; }
-                node[Param.InAngle] = node[Param.OutAngle] = (node[Param.InAngle] + node[Param.OutAngle]) / 2;
-                node.mode = HandleMode.Aligned;
-                if (Math.Abs(node[Param.InLength] - node[Param.OutLength]) > 0.02) continue;
-                node[Param.InLength] = node[Param.OutLength] = (node[Param.InLength] + node[Param.OutLength]) / 2;
-                node.mode = HandleMode.Mirrored;
+                V3 from = LocalPos(end, n);
+                Closest(outline, from, out to);
+                if ((to - from).Length > reach + 1e-9) continue;
+                near.Add(n);
+                Nodes[end, n][Param.Radius] = Clamp(Param.Radius, V3.Dot(to, Dir(n)));
+                Nodes[end, n][Param.Slide] = Clamp(Param.Slide, V3.Dot(to, Tangent(n)));
             }
+            if (near.Count > 0 && Hollow && other.Hollow) Wall[end] = other.Wall[otherEnd];
+            return near;
+        }
+
+        // Gives each point the curvature the neighbour has at the closest place on its outline, if that is
+        // no further than reach. The points stay where they are. Returns the points that were within reach.
+        public List<int> MatchCurvatureNear(int end, Shape other, int otherEnd, Func<V3, V3> map, double reach)
+        {
+            V3 centre;
+            V3[] outline = OutlineHere(end, other, otherEnd, map, out centre);
+            var near = new List<int>();
+            var place = new double[Count];
+            var spot = new V3[Count];
+            var angles = new double[Count];
+            for (int n = 0; n < Count; n++)
+            {
+                place[n] = Closest(outline, LocalPos(end, n), out spot[n]);
+                angles[n] = double.NaN;
+                if ((spot[n] - LocalPos(end, n)).Length > reach + 1e-9) continue;
+                near.Add(n);
+                V3 around = spot[n] - centre;
+                angles[n] = around.Length < 1e-6 ? Angle(n) : Math.Atan2(around.z, around.x);
+            }
+            if (outline.Length > 2)                        // a tip has no curves to take over
+            {
+                double whole = LengthOf(outline);
+                foreach (int n in near)
+                {
+                    int m = (n + 1) % Count, before = (n + Count - 1) % Count;
+                    V3 t0, t1;
+                    double alpha, beta;
+                    if (near.Contains(m))
+                    {
+                        double pieces = place[m] - place[n];
+                        if (pieces < 0) pieces += outline.Length;
+                        List<V3> line = Stretch(outline, place[n], pieces);
+                        double outScale = HandleScale(spot[n], spot[m], n), inScale = HandleScale(spot[m], spot[n], m);
+                        // Nearly all the way around means that the two places are in the other order.
+                        if (LengthOf(line) < whole * 0.75 && FitCurve(line, out t0, out t1, out alpha, out beta))
+                        {
+                            PointHandle(end, n, true, t0);
+                            PointHandle(end, m, false, t1 * -1);
+                            if (outScale > 1e-6) Nodes[end, n][Param.OutLength] = Clamp(Param.OutLength, alpha / outScale);
+                            if (inScale > 1e-6) Nodes[end, m][Param.InLength] = Clamp(Param.InLength, beta / inScale);
+                        }
+                    }
+                    // Next to a point out of reach: only the direction of the outline.
+                    double some = outline.Length / 16.0;
+                    if (!near.Contains(m) && FitCurve(Stretch(outline, place[n], some), out t0, out t1, out alpha, out beta))
+                        PointHandle(end, n, true, t0);
+                    if (!near.Contains(before) && FitCurve(Stretch(outline, place[n] - some, some), out t0, out t1, out alpha, out beta))
+                        PointHandle(end, n, false, t1 * -1);
+                }
+                foreach (int n in near) Settle(Nodes[end, n]);
+            }
+            if (near.Count > 0) FaceToFace(end, other, otherEnd, map, (o, m) => MatchSides(end, o, otherEnd, m, angles));
+            return near;
+        }
+
+        // Gives the other end what these points of one end just took over from a neighbour.
+        // The side handles are not part of the cross-section, so they stay as they are.
+        public void CopyToOtherEnd(int end, IEnumerable<int> nodes, bool size, bool curvature)
+        {
+            foreach (int n in nodes)
+            {
+                Node from = Nodes[end, n], to = Nodes[1 - end, n];
+                if (size) foreach (Param p in new[] { Param.Radius, Param.Slide }) to[p] = from[p];
+                if (!curvature) continue;
+                foreach (Param p in new[] { Param.InLength, Param.InAngle, Param.OutLength, Param.OutAngle }) to[p] = from[p];
+                to.mode = from.mode;
+            }
+        }
+
+        // Puts points of an end on one straight line along the end's Z (or X), halfway between them,
+        // and flattens the curves from one to the next.
+        public void Collapse(ICollection<int> ids, bool alongZ)
+        {
+            V3 across = alongZ ? new V3(1, 0, 0) : new V3(0, 0, 1);
+            for (int e = 0; e < 2; e++)
+            {
+                var chosen = new List<int>();
+                double middle = 0;
+                for (int n = 0; n < Count; n++)
+                    if (ids.Contains(Id(e, n))) { chosen.Add(n); middle += V3.Dot(LocalPos(e, n), across); }
+                if (chosen.Count < 2) continue;
+                middle /= chosen.Count;
+                Func<double, double> clean = x => Math.Abs(x) < 1e-12 ? 0 : x;
+                foreach (int n in chosen)
+                {
+                    V3 p = LocalPos(e, n);
+                    p += across * (clean(middle) - V3.Dot(p, across));
+                    Nodes[e, n][Param.Radius] = Clamp(Param.Radius, clean(V3.Dot(p, Dir(n))));
+                    Nodes[e, n][Param.Slide] = Clamp(Param.Slide, clean(V3.Dot(p, Tangent(n))));
+                }
+                foreach (int n in chosen)
+                {
+                    int m = (n + 1) % Count;
+                    if (!chosen.Contains(m)) continue;
+                    V3 way = LocalPos(e, m) - LocalPos(e, n);
+                    LayHandle(e, n, true, way);
+                    LayHandle(e, m, false, way);
+                }
+                foreach (int n in chosen)
+                {
+                    Node node = Nodes[e, n];
+                    if (Math.Abs(node[Param.InAngle] - node[Param.OutAngle]) > 1e-6) node.mode = HandleMode.Free;
+                    else if (node.mode == HandleMode.Mirrored && Math.Abs(node[Param.InLength] - node[Param.OutLength]) > 1e-6) node.mode = HandleMode.Aligned;
+                }
+            }
+        }
+
+        // Lays a curve handle on the straight line to the next point, a third of the way.
+        void LayHandle(int end, int n, bool outgoing, V3 way)
+        {
+            double scale = HandleScale(way, new V3(0, 0, 0), n);
+            if (scale < 1e-6) return;                      // no length at any setting
+            Param length = outgoing ? Param.OutLength : Param.InLength;
+            double angle = Math.Atan2(-V3.Dot(way, Dir(n)), V3.Dot(way, Tangent(n))) * 180 / Math.PI;
+            // A handle cannot turn that far, but without length it does not bend the line either.
+            if (Math.Abs(angle) > MaxAngle) { Nodes[end, n][length] = 0; return; }
+            PointHandle(end, n, outgoing, way);
+            Nodes[end, n][length] = Clamp(length, way.Length / 3 / scale);
         }
 
         // Gives one end a ready-made cross-section of the same width, with the points it has.
@@ -1148,11 +1362,14 @@ namespace ProceduralShapes
         }
 
         // Side handles take the neighbour's slope, but their length is a share of OUR length.
-        void MatchSides(int end, Shape other, int otherEnd, Func<V3, V3> map)
+        // at: where around the neighbour's centre each of our points looks; it skips those that are not a number.
+        void MatchSides(int end, Shape other, int otherEnd, Func<V3, V3> map, double[] at = null)
         {
             V3 zero = map(new V3(0, 0, 0)), centre = map(other.Center(otherEnd));
             for (int n = 0; n < Count; n++)
             {
+                if (at != null && double.IsNaN(at[n])) continue;
+                double angle = at == null ? Angle(n) : at[n];
                 // Their two points on either side of ours, going around the axis.
                 int below = 0, above = 0;
                 double gapBelow = double.MaxValue, gapAbove = double.MaxValue;
@@ -1160,7 +1377,7 @@ namespace ProceduralShapes
                 {
                     V3 p = map(other.NodePos(otherEnd, m)) - centre;
                     if (p.x * p.x + p.z * p.z < 1e-10) p = map(other.Dir(m)) - zero;
-                    double gap = Math.Atan2(p.z, p.x) - Angle(n);
+                    double gap = Math.Atan2(p.z, p.x) - angle;
                     gap -= 2 * Math.PI * Math.Floor(gap / (2 * Math.PI));
                     if (gap > 2 * Math.PI - 1e-6) gap = 0;
                     if (gap < gapAbove) { gapAbove = gap; above = m; }

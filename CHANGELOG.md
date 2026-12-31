@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.0 (not released yet)
+**Handles**
+- The side handle (orange diamond) of every selected point is always shown. Before, it disappeared when you looked
+  straight at the point, or when its tip was outside the screen.
+
+**Matching**
+- With "Same cross-section at both ends" on, a match now changes both ends. Before, it changed one end and switched
+  that option off. Side handles are still matched only on the end that touches the other part.
+
+**Experimental (new section at the bottom of the panel, closed at first)**
+- Match size, curvature or both by closest position: each point goes to the nearest place on the attached part's edge,
+  but only if that is within the threshold you set.
+- Collapse points vertically (one straight line along Z) or horizontally (along X): the selected points, or the
+  whole end.
+
 ## 1.2.0 (2026-12-30)
 **Turning the ends**
 - Each end can lean towards X or Z and twist around the part's axis, with sliders, with rings in the 3D view, or by

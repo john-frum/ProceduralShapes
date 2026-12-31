@@ -213,7 +213,7 @@ namespace ProceduralShapes
             Vector2 mouse = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
             TrackPanel(mouse);
             // Saved once the slider is let go, not on every step of the drag.
-            if (opacityChanged && !Input.GetMouseButton(0)) { opacityChanged = false; Settings.Save(); }
+            if (settingsChanged && !Input.GetMouseButton(0)) { settingsChanged = false; Settings.Save(); }
             HandleKeys();
             if (tank == null)
             {
@@ -612,7 +612,8 @@ namespace ProceduralShapes
         bool HandlesShown => !hidden && Settings.Opacity > 0 && !adding && (!cutsOpen || cutIndex < 0 || cutTool == CutTool.Shape);
 
         // Which nodes and handles are on screen. To keep the view calm, only the point being edited
-        // shows its handles, unless asked for all, and a drag shows only what it moves.
+        // shows its curve handles, unless asked for all, and a drag shows only what it moves. The side
+        // handles of all selected points are always there.
         void CollectHandles()
         {
             handles.Clear();
@@ -636,6 +637,7 @@ namespace ProceduralShapes
                     if (Busy && !Settings.ShowAll && (grabbed == Kind.Center || !moving.Contains(id))) continue;
                     AddHandle(Kind.Node, e, n);
                     if (Settings.ShowAll || id == primary && selection.Contains(id)) AddPointHandles(e, n);
+                    else if (selection.Contains(id)) AddHandle(Kind.Flare, e, n);
                 }
             }
         }
@@ -656,9 +658,22 @@ namespace ProceduralShapes
             Vector3 world = kind == Kind.Node ? point : tank.ToWorld(kind == Kind.Flare ? s.FlareTip(e, n) : s.RingTip(e, n, kind == Kind.Out));
             V3 plane = kind == Kind.Flare ? s.TangentAt(e, n) : s.Up(e);
             Vector3 normal = model.TransformDirection(ModuleShapedTank.U(plane)).normalized;
+            bool selected = selection.Contains(Shape.Id(e, n)), always = kind == Kind.Flare && selected;
             // Handles whose working plane is seen edge-on are hard to drag, so they are hidden from
-            // this angle, unless asked for all. The one being dragged stays.
-            if (kind != Kind.Node && !Settings.ShowAll && !Busy && Mathf.Abs(Vector3.Dot(normal, cam.transform.forward)) < 0.2f) return;
+            // this angle, unless asked for all. The one being dragged stays, and so does the side handle
+            // of a selected point: it can still be pulled along the part.
+            if (kind != Kind.Node && !always && !Settings.ShowAll && !Busy && Mathf.Abs(Vector3.Dot(normal, cam.transform.forward)) < 0.2f) return;
+            // On a long part seen from close by, its tip is off the screen: then it is shown where its line leaves.
+            if (always && !InView(world) && InView(point))
+            {
+                float seen = 0, lost = 1;
+                for (int i = 0; i < 12; i++)
+                {
+                    float half = (seen + lost) / 2;
+                    if (InView(point + (world - point) * half)) seen = half; else lost = half;
+                }
+                world = point + (world - point) * seen;
+            }
             if (cam.WorldToScreenPoint(world).z <= 0) return;
             Vector2 root = ToScreen(point), screen = kind == Kind.Node ? root : ToScreen(world);
             if (kind != Kind.Node && Vector2.Distance(root, screen) < 18)
@@ -667,6 +682,9 @@ namespace ProceduralShapes
                 V3 along = kind == Kind.Flare ? s.Up(e) * (e == 0 ? 1 : -1) : s.TangentAt(e, n) * (kind == Kind.Out ? 1 : -1);
                 Vector2 ahead = ToScreen(point + model.TransformDirection(ModuleShapedTank.U(along)) * (ArmLength(point) * 0.3f));
                 Vector2 way = Vector2.Distance(root, screen) > 2 ? screen : ahead;
+                // Seen exactly from the end, a side handle is behind its point: then draw it outwards.
+                if (always && Vector2.Distance(root, way) < 2)
+                    way = ToScreen(point + EndDirection(e, s.DirAt(e, n)) * (ArmLength(point) * 0.3f));
                 float length = Vector2.Distance(root, way);
                 if (length > 0.5f) screen = new Vector2(root.x + (way.x - root.x) * 18 / length, root.y + (way.y - root.y) * 18 / length);
             }
@@ -674,8 +692,15 @@ namespace ProceduralShapes
             Vector3 view = (point - cam.transform.position).normalized;
             bool far = Vector3.Dot(EndDirection(e, s.DirAt(e, n)), view) > 0.1f
                     && Vector3.Dot(EndDirection(e, s.Up(e)) * (e == 1 ? 1 : -1), view) > 0;
-            bool selected = selection.Contains(Shape.Id(e, n));
             handles.Add(new Handle { kind = kind, end = e, node = n, world = world, normal = normal, screen = screen, root = root, far = far && !selected });
+        }
+
+        // In front of the camera and not at the very edge of the screen.
+        static bool InView(Vector3 world)
+        {
+            Vector3 p = Cam.WorldToScreenPoint(world);
+            const float margin = 12;
+            return p.z > 0 && p.x > margin && p.y > margin && p.x < Screen.width - margin && p.y < Screen.height - margin;
         }
 
         // The centre handle is a bar; its outer part counts in full, its foot only if nothing else is there.
@@ -848,7 +873,7 @@ namespace ProceduralShapes
             if (hover != null && hover.Value.kind == Kind.Node)
             {
                 int before = handles.Count;
-                bool shown = handles.Exists(h => h.kind != Kind.Node && h.kind != Kind.Center && h.end == hover.Value.end && h.node == hover.Value.node);
+                bool shown = handles.Exists(h => (h.kind == Kind.In || h.kind == Kind.Out) && h.end == hover.Value.end && h.node == hover.Value.node);
                 if (!shown) AddPointHandles(hover.Value.end, hover.Value.node);
                 for (int i = before; i < handles.Count; i++)
                 {

@@ -13,6 +13,9 @@ namespace ProceduralShapes
         public static readonly HashSet<string> Folded = new HashSet<string>();     // closed sections of the panel
         public static float Opacity = 50;                // of the nodes and handles, in percent
 
+        public static float MatchDistance = 0.25f;       // how far "match by closest position" moves a point, in metres
+        public const float MaxMatchDistance = 50;
+
         public static float Scale = 0.85f;               // of the panels
         public const float MinScale = 0.6f, MaxScale = 1.5f;
 
@@ -90,6 +93,9 @@ namespace ProceduralShapes
                 float scale;
                 if (float.TryParse(n.GetValue("uiScale"), NumberStyles.Float, CultureInfo.InvariantCulture, out scale)
                     && scale >= MinScale && scale <= MaxScale) Scale = scale;
+                float distance;
+                if (float.TryParse(n.GetValue("matchDistance"), NumberStyles.Float, CultureInfo.InvariantCulture, out distance)
+                    && distance >= 0 && distance <= MaxMatchDistance) MatchDistance = distance;
                 ConfigNode k = n.GetNode("KEYS");
                 if (k == null) return;
                 for (int i = 0; i < Defaults.GetLength(0); i++)
@@ -121,6 +127,7 @@ namespace ProceduralShapes
                 n.AddValue("folded", string.Join(",", new List<string>(Folded).ToArray()));
                 n.AddValue("opacity", Opacity.ToString(CultureInfo.InvariantCulture));
                 n.AddValue("uiScale", Scale.ToString("0.##", CultureInfo.InvariantCulture));
+                n.AddValue("matchDistance", MatchDistance.ToString("0.###", CultureInfo.InvariantCulture));
                 ConfigNode k = n.AddNode("KEYS");
                 for (int i = 0; i < Defaults.GetLength(0); i++) k.AddValue(Defaults[i, 0], Key(Defaults[i, 0]).ToString());
                 Directory.CreateDirectory(Folder);

@@ -37,8 +37,10 @@ two outlines.
 - Hold **Ctrl** while dragging for round values, or for steps of 5 degrees when turning.
 - Shift or Ctrl+click selects several points. They move together, and sliders give them all the same value.
 - Click away from the points to deselect them.
-- Only the selected point shows its handles. Handles that cannot be dragged from the current camera angle are hidden, and
-  points on the far side are faint. Look down on the end to drag blue handles, and from the side for the orange one.
+- Only the selected point shows its blue handles, and they are hidden while the camera angle is too flat to drag them.
+  The orange side handle is always there, for every selected point. If its tip is outside the screen, it is drawn at
+  the edge. Points on the far side are faint.
+- Look down on the end to drag blue handles, and from the side for the orange one.
 
 ## The panel, section by section
 Full (with names) and Compact (with icons) have the same functions in the same order. Hover a Compact icon to see its
@@ -103,6 +105,9 @@ The line below the buttons shows the part's volume, mass and price.
 Matching keeps your number of points, so with fewer points than the other part it can be slightly off. **Right-click** a
 match button to take over the other part's number of points as well.
 
+With **Same cross-section at both ends** on, the match goes to both ends. Switch it off first to change only the edited
+end. Side handles are matched only where the parts touch.
+
 ### Position and rotation
 | Control | What it does |
 |---|---|
@@ -137,6 +142,25 @@ Parts stacked on the end follow it. The rings follow the turned face.
 | Out length, Out angle | The blue handle towards the next point |
 | Side tilt | Leans the side wall in or out at this point |
 | Side handle | How far that lean reaches along the part |
+
+### Experimental
+New functions that may still change. The section is closed at first: click its heading.
+
+| Control | What it does |
+|---|---|
+| Match closest: Size | Moves each point to the nearest place on the attached part's edge |
+| Match closest: Curvature | Gives each point the curve of the nearest place on that edge. The points stay where they are |
+| Match closest: Both | Size first, then curvature |
+| Threshold | In metres, 0.25 at first. Points further from the edge than this do not change |
+| Collapse points: Vertically (Z) | Puts the points on one straight line along the Z axis |
+| Collapse points: Horizontally (X) | Puts the points on one straight line along the X axis |
+
+- The normal match looks from the centre outwards and moves every point. Matching by the closest position moves a point
+  the shortest way, measured where the two parts really are.
+- Right-click takes over the other part's number of points here too, and "Same cross-section at both ends" works the same.
+- Collapse needs two or more selected points. With fewer, it flattens the whole edited end, for example into the sharp
+  edge of a wing, and switches "Same cross-section at both ends" off. The line lies halfway between the points.
+- An end that is turned has its own X and Z. The line follows them.
 
 ## Settings
 | Setting | What it does |
