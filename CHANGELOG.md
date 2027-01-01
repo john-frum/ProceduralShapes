@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.0 (not released yet)
+## 1.2.5 (2026-12-31)
 **Handles**
 - The side handle (orange diamond) of every selected point is always shown. Before, it disappeared when you looked
   straight at the point, or when its tip was outside the screen.
