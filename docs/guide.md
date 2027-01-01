@@ -2,6 +2,8 @@
 
 [Back to the readme](../README.md)
 
+**Video:** [Building the Bell X-1 with this mod](https://youtu.be/5ZaNQhxVrHk).
+
 - [Opening the editor](#opening-the-editor)
 - [Points and handles in the 3D view](#points-and-handles-in-the-3d-view)
 - [The panel, section by section](#the-panel-section-by-section)
