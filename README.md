@@ -33,11 +33,18 @@ The Compact panel uses icons:
 More pictures are in the [guide](docs/guide.md).
 
 ## Install (players)
-1. Download the ProceduralShapes zip from the Releases page, not from the green "Code" button.
-2. Install ModuleManager. The mod works in stock KSP 1.12 (sandbox, science and career) and with RO/RP-1.
-   RealFuels is used for propellant if it is installed; otherwise the tanks hold stock fuels.
-   Textures Unlimited is optional, for recolouring in any colour.
+The mod works in stock KSP 1.12 (sandbox, science and career) and with RO/RP-1.
+
+**With [CKAN](https://github.com/KSP-CKAN/CKAN/releases), the easiest way:** search for "Procedural Shapes" and install it.
+CKAN installs ModuleManager along with it and tells you about updates.
+
+**By hand:**
+1. Download the ProceduralShapes zip from the [Releases page](https://github.com/john-frum/ProceduralShapes/releases), not from the green "Code" button.
+2. Install ModuleManager.
 3. Copy `GameData/ProceduralShapes` from the zip into the game's `GameData` folder.
+
+**Optional mods:** RealFuels is used for propellant if it is installed; otherwise the tanks hold stock fuels.
+Textures Unlimited is for recolouring in any colour.
 
 ## Build and install
 1. Install the .NET SDK.
